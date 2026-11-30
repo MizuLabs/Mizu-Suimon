@@ -1,0 +1,182 @@
+<resources>
+    <string name="app_name">Suimon</string>
+
+    <!-- Bottom navigation -->
+    <string name="tab_gate">Gate</string>
+    <string name="tab_dns">DNS</string>
+    <string name="tab_apps">Apps (%1$d)</string>
+    <string name="tab_settings">Settings</string>
+
+    <!-- Gate status & metrics -->
+    <string name="status_active_prefix">GATE ACTIVE</string>
+    <string name="status_reconnecting">RECONNECTING</string>
+    <string name="status_needs_permission">VPN PERMISSION NEEDED</string>
+    <string name="status_standby">STAND-BY</string>
+    <string name="metric_blocked_apps">Blocked Apps</string>
+    <string name="metric_focus_schedule">Focus Schedule</string>
+    <string name="metric_blocked_domains">Blocked Domains</string>
+    <string name="metric_auto_reconnect">Auto-Reconnect</string>
+    <string name="status_on">Active</string>
+    <string name="status_ready">Ready</string>
+
+    <!-- Firewall modes -->
+    <string name="gate_mode_title">Local Gate Mode</string>
+    <string name="mode_per_app_title">Per-App Firewall</string>
+    <string name="mode_per_app_desc">Cut off internet exclusively for selected apps</string>
+    <string name="mode_force_dns_title">Force Custom DNS</string>
+    <string name="mode_force_dns_desc">Route DNS to Family DNS / Custom + domain blocklist</string>
+
+    <!-- Gate actions & schedule -->
+    <string name="btn_activate_now">Activate Gate Now</string>
+    <string name="btn_grant_and_activate">Grant Permission &amp; Activate</string>
+    <string name="btn_stop_focus_strict">Deactivate Focus Gate</string>
+    <string name="schedule_card_title">Automatic Focus Schedule</string>
+    <string name="schedule_card_desc">Engages automatically every day on your custom hours and persists across reboots.</string>
+    <string name="schedule_start_label">Start</string>
+    <string name="schedule_end_label">End</string>
+    <string name="schedule_pick_start_title">Set Focus Start Time</string>
+    <string name="schedule_pick_end_title">Set Focus End Time</string>
+    <string name="countdown_disabled">Automatic schedule is off</string>
+    <string name="countdown_paused_until">Paused until schedule ends (%1$s)</string>
+    <string name="countdown_ends_in">Focus schedule ends in (%1$s)</string>
+    <string name="countdown_starts_in">Next focus schedule starts in (%1$s)</string>
+    <string name="no_blocked_apps_hint">No apps selected for blocking yet.</string>
+    <string name="btn_choose">Select</string>
+    <string name="active_upstream_hint">Active upstream: %1$s (%2$s)</string>
+    <string name="btn_configure_dns">Configure</string>
+
+    <!-- Permissions -->
+    <string name="perm_vpn_title">Local VPN Permission Required</string>
+    <string name="perm_vpn_desc">Suimon filters traffic and DNS locally on-device with no external VPN servers.</string>
+    <string name="perm_vpn_action">Grant</string>
+    <string name="perm_notif_title">Notification Permission</string>
+    <string name="perm_notif_desc">Required to display the persistent Foreground Service firewall status.</string>
+    <string name="perm_notif_action">Enable</string>
+    <string name="perm_alarm_title">Exact Alarm Permission</string>
+    <string name="perm_alarm_desc">Allow exact alarms so your custom focus schedule triggers right on time.</string>
+    <string name="perm_alarm_action">Allow</string>
+    <string name="perm_complete_lockdown_title">Enable %1$s</string>
+    <string name="perm_complete_lockdown_desc">Turn both on in System VPN Settings to prevent bypass. Regular internet stays smooth via Full-Tunnel Lockdown.</string>
+    <string name="perm_complete_lockdown_action">Open</string>
+
+    <!-- DNS tab -->
+    <string name="dns_mode_notice">Currently in Per-App Firewall mode. Switch to Force Custom DNS to apply these DNS settings.</string>
+    <string name="btn_use_mode">Switch</string>
+    <string name="dns_locked_banner">Upstream DNS &amp; Domain Blocklist are locked while protection is active.</string>
+    <string name="dns_upstream_title">Family Upstream DNS Servers</string>
+    <string name="dns_upstream_desc">Family-safe DNS presets &amp; Custom IPv4 only. Queries forward securely over DoH/UDP/DoT.</string>
+    <string name="dns_preset_adguard_family_desc">Blocks ads, trackers, adult content &amp; enforces SafeSearch (DoH/UDP)</string>
+    <string name="dns_preset_cloudflare_family_desc">Fast resolver blocking malware &amp; adult content (DoH/UDP)</string>
+    <string name="dns_preset_cleanbrowsing_family_desc">Strict family filter &amp; SafeSearch enforcement (DoH/UDP)</string>
+    <string name="dns_preset_custom_desc">Use your own custom IPv4 DNS server (UDP/DoT)</string>
+    <string name="dns_primary_label">Primary DNS (IPv4)</string>
+    <string name="dns_secondary_label">Secondary DNS (Optional)</string>
+    <string name="dns_invalid_ipv4">Invalid IPv4 format</string>
+    <string name="dns_saved">Custom DNS Saved</string>
+    <string name="dns_save_btn">Save Custom DNS</string>
+    <string name="dns_blocklist_title">Custom Domain Blocklist (%1$d)</string>
+    <string name="dns_blocklist_desc">Domains below immediately receive NXDOMAIN locally and have HTTPS reset (including all subdomains).</string>
+    <string name="dns_domain_placeholder">e.g. tiktok.com, x.com</string>
+    <string name="dns_blocklist_empty">No custom domains yet. All queries are filtered by %1$s.</string>
+    <string name="dns_private_dns_tip">Tip: Keep Android Private DNS on Off/Auto and Chrome Secure DNS on default for best filtering.</string>
+
+    <!-- Apps tab -->
+    <string name="apps_mode_notice">Per-app blocking applies when using Per-App Firewall mode.</string>
+    <string name="apps_locked_banner">App selection is locked while protection is active to prevent quick bypass.</string>
+    <string name="apps_search_placeholder">Search apps or packages…</string>
+    <string name="apps_filter_blocked">Blocked (%1$d)</string>
+    <string name="apps_filter_system">System Apps</string>
+    <string name="apps_empty">No matching apps found.</string>
+
+    <!-- Settings tab -->
+    <string name="settings_language_title">Language / Bahasa</string>
+    <string name="settings_language_desc">Choose the display language for Suimon.</string>
+    <string name="settings_phrase_title">Custom Deactivation Phrase (Anti-Impulse)</string>
+    <string name="settings_phrase_desc">You must re-type this phrase before disabling the gate. Minimum 50 characters.</string>
+    <string name="settings_phrase_hint">Write something you will truly regret if you break your focus tonight… (min. 50 chars)</string>
+    <string name="settings_phrase_min_error">%1$d / %2$d chars — add %3$d more characters.</string>
+    <string name="settings_phrase_valid">%1$d characters • Ready to save as mandatory phrase.</string>
+    <string name="settings_phrase_save">Save Custom Phrase</string>
+    <string name="settings_phrase_saved">Custom Phrase Saved</string>
+    <string name="settings_phrase_reset">Use Default</string>
+    <string name="settings_phrase_locked">Custom phrase is locked while the gate is active.</string>
+    <string name="settings_anti_kill_title">Anti-Kill &amp; Anti-Uninstall Protection</string>
+    <string name="settings_anti_kill_desc">Enable all layers below so Suimon resists Force Stop, quick uninstall, Disconnect, and OEM battery killers:</string>
+    <string name="settings_perm_device_admin_title">Device Admin (Anti-Uninstall)</string>
+    <string name="settings_perm_device_owner_title">Device Owner (Anti-Uninstall)</string>
+    <string name="settings_perm_overlay_title">Auto-Launch on VPN Disconnect</string>
+    <string name="settings_perm_battery_title">Battery Optimization Exempt</string>
+    <string name="settings_perm_always_on_vpn_title">System Always-On VPN</string>
+    <string name="btn_enable">Enable</string>
+    <string name="status_active_check">Active ✓</string>
+    <string name="settings_mandatory_lockdown_title">Require Always-On &amp; Block Without VPN</string>
+    <string name="settings_mandatory_lockdown_desc">Show mandatory guard popup &amp; repeated alerts if either is disabled during active focus.</string>
+
+    <!-- Mandatory Lockdown Guard dialog -->
+    <string name="guard_title">Mandatory VPN Protection Required</string>
+    <string name="guard_body">Suimon detected system protection was turned off (usually after Disconnect/Forget in Settings). Re-enable both toggles on Suimon\'s VPN profile:</string>
+    <string name="guard_always_on_ok">✓ Always-on VPN active</string>
+    <string name="guard_always_on_missing">✗ Always-on VPN is off</string>
+    <string name="guard_lockdown_ok">✓ Block connections without VPN active</string>
+    <string name="guard_lockdown_missing">✗ Block connections without VPN is off</string>
+    <string name="guard_open_settings_btn">Enable</string>
+
+    <!-- Common buttons -->
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_save">Save</string>
+    <string name="btn_stay_focused">Stay Focused</string>
+
+    <!-- 4-Stage Deactivation Ritual -->
+    <string name="ritual_title">Gate Deactivation Ritual</string>
+    <string name="ritual_step1_badge">STEP 1 OF 4 • WARNING &amp; REFLECTION</string>
+    <string name="ritual_warning_heading">Pause Before You Open the Gate</string>
+    <string name="ritual_warning_essay">You enabled Suimon when your mind was clear — and you had a real reason for doing so.\n\nWhen a sudden urge pushes you to disable this gate, remember why you drew this boundary in the first place. A quick five minutes almost always turns into lost hours, mental exhaustion, broken sleep, and quiet regret tomorrow morning.\n\nTurning off the gate right now will:\n• Reopen access to every distracting domain, website, and app you chose to block.\n• Disable your Family DNS shield and Chrome anti-bypass protection.\n• Pause your automatic focus schedule until the next window begins.\n• Turn off Always-On VPN protection guarding your peace of mind.\n\nAsk yourself honestly: is what you want to open right now genuinely urgent and meaningful, or is it just an impulsive escape from boredom, fatigue, or stress?\n\nYou can still close this screen right now, protect your rest, and stay true to what matters most.</string>
+    <string name="ritual_checkbox_label">I have read the entire warning above mindfully and understand the consequences.</string>
+    <string name="ritual_wait_countdown">Wait %1$ds to continue…</string>
+    <string name="ritual_next_btn">Continue</string>
+    <string name="ritual_back_to_focus_btn">Go Back &amp; Stay Focused</string>
+    <string name="ritual_step2_title">Step 2/4 • Type Your Awareness Phrase</string>
+    <string name="ritual_step2_subtitle">Re-type the phrase below manually (pasting is disabled). Once it matches, wait 10 seconds before continuing:</string>
+    <string name="ritual_step2_placeholder">Type manually here…</string>
+    <string name="ritual_step2_mismatch">%1$d / %2$d • Must match exactly.</string>
+    <string name="ritual_step2_matched_wait">Phrase matched! Take a breath — wait %1$ds to continue.</string>
+    <string name="ritual_step2_matched_ready">Phrase matched! Tap Continue for final confirmation.</string>
+    <string name="ritual_step2_paste_blocked">Pasting is disabled. Type each character manually.</string>
+    <string name="ritual_step2_next_btn">Continue to Step 3</string>
+    <string name="ritual_step2_wait_btn">Wait %1$ds…</string>
+    <string name="ritual_step3_title">Step 3/4 • Final Confirmation (Hold 5s)</string>
+    <string name="ritual_step3_subtitle">Press and hold the button below for 5 full seconds without lifting your finger:</string>
+    <string name="ritual_step3_your_words_label">The words you just typed:</string>
+    <string name="ritual_step3_hold_btn_idle">Hold 5 Seconds to Confirm</string>
+    <string name="ritual_step3_hold_btn_active">Keep holding… %1$ss</string>
+    <string name="ritual_step3_hint">Releasing early will immediately reset the progress to 0%.</string>
+    <string name="ritual_step4_title">Step 4/4 • Final Awareness</string>
+    <string name="ritual_step4_body">This is the final step before Suimon\'s gate and Always-On protection are completely turned off.\n\nTake 5 seconds to breathe. If you are truly certain and accept the outcome, tap OK once the timer finishes.</string>
+    <string name="ritual_step4_wait_btn">Wait %1$ds…</string>
+    <string name="ritual_step4_ok_btn">OK — Disable Gate &amp; Always-On</string>
+    <string name="ritual_always_on_turn_off_toast">Suimon gate disabled. Turn off the Always-on VPN toggle here as well so internet continues smoothly.</string>
+    <string name="default_deactivation_phrase">I AM FULLY AWARE OF OPENING THE SUIMON GATE AND ACCEPT THE REGRET IF MY FOCUS IS BROKEN TONIGHT</string>
+
+    <!-- Device Admin -->
+    <string name="device_admin_explanation">Enable Device Admin to prevent Suimon from being easily uninstalled while focus mode is active.</string>
+    <string name="device_admin_disable_warning_active">Suimon focus mode is active. Disabling Device Admin weakens focus protection and allows uninstalling the app.</string>
+    <string name="device_admin_disable_warning_standby">Disabling Device Admin reduces Suimon\'s protection against quick uninstall.</string>
+
+    <!-- Notifications & runtime status -->
+    <string name="notif_channel_active_name">Suimon Active</string>
+    <string name="notif_channel_active_desc">Shows local focus gate status.</string>
+    <string name="notif_channel_alert_name">Suimon Alerts</string>
+    <string name="notif_channel_alert_desc">Alerts when VPN protection is disconnected.</string>
+    <string name="notif_active_title">Suimon Active</string>
+    <string name="notif_standby_title">Suimon Stand-by</string>
+    <string name="notif_starting">Starting gate…</string>
+    <string name="notif_standby_body">Normal internet • Next at %1$s</string>
+    <string name="notif_force_dns_body">%1$s • %2$d domains</string>
+    <string name="notif_per_app_body">%1$d apps blocked</string>
+    <string name="notif_disconnected_title">Suimon Disconnected</string>
+    <string name="notif_disconnected_body">Tap to reconnect focus gate.</string>
+    <string name="notif_lockdown_title">Enable Always-On VPN</string>
+    <string name="notif_lockdown_body">Tap to restore VPN protection.</string>
+    <string name="status_note_standby_always_on">Always-On stand-by until %1$s</string>
+    <string name="status_note_vpn_revoked">VPN disconnected — tap to reconnect.</string>
+</resources>

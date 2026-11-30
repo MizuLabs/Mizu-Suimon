@@ -1,0 +1,182 @@
+<resources>
+    <string name="app_name">Suimon</string>
+
+    <!-- Navigasi bawah -->
+    <string name="tab_gate">Gerbang</string>
+    <string name="tab_dns">DNS</string>
+    <string name="tab_apps">Aplikasi (%1$d)</string>
+    <string name="tab_settings">Setelan</string>
+
+    <!-- Status & metrik gerbang -->
+    <string name="status_active_prefix">GERBANG AKTIF</string>
+    <string name="status_reconnecting">MENYAMBUNG ULANG</string>
+    <string name="status_needs_permission">IZIN VPN DIPERLUKAN</string>
+    <string name="status_standby">STAND-BY</string>
+    <string name="metric_blocked_apps">Aplikasi Diblokir</string>
+    <string name="metric_focus_schedule">Jadwal Fokus</string>
+    <string name="metric_blocked_domains">Domain Diblokir</string>
+    <string name="metric_auto_reconnect">Auto-Reconnect</string>
+    <string name="status_on">Aktif</string>
+    <string name="status_ready">Siaga</string>
+
+    <!-- Mode firewall -->
+    <string name="gate_mode_title">Mode Gerbang Lokal</string>
+    <string name="mode_per_app_title">Per-App Firewall</string>
+    <string name="mode_per_app_desc">Putus total internet khusus aplikasi terpilih</string>
+    <string name="mode_force_dns_title">Force Custom DNS</string>
+    <string name="mode_force_dns_desc">Arahkan DNS ke Family DNS / Custom + blokir domain</string>
+
+    <!-- Aksi & jadwal -->
+    <string name="btn_activate_now">Aktifkan Gerbang Sekarang</string>
+    <string name="btn_grant_and_activate">Beri Izin &amp; Aktifkan Gerbang</string>
+    <string name="btn_stop_focus_strict">Hentikan Gerbang Fokus</string>
+    <string name="schedule_card_title">Jadwal Fokus Otomatis</string>
+    <string name="schedule_card_desc">Aktif otomatis setiap hari sesuai jam pilihan dan terjaga pasca-reboot.</string>
+    <string name="schedule_start_label">Mulai</string>
+    <string name="schedule_end_label">Berakhir</string>
+    <string name="schedule_pick_start_title">Atur Jam Mulai Fokus</string>
+    <string name="schedule_pick_end_title">Atur Jam Berakhir Fokus</string>
+    <string name="countdown_disabled">Jadwal otomatis nonaktif</string>
+    <string name="countdown_paused_until">Dijeda hingga jadwal berakhir (%1$s)</string>
+    <string name="countdown_ends_in">Jadwal fokus berakhir dalam (%1$s)</string>
+    <string name="countdown_starts_in">Jadwal fokus berikutnya dalam (%1$s)</string>
+    <string name="no_blocked_apps_hint">Belum ada aplikasi yang dipilih untuk diblokir.</string>
+    <string name="btn_choose">Pilih</string>
+    <string name="active_upstream_hint">Upstream aktif: %1$s (%2$s)</string>
+    <string name="btn_configure_dns">Atur DNS</string>
+
+    <!-- Izin -->
+    <string name="perm_vpn_title">Izin Local VPN Diperlukan</string>
+    <string name="perm_vpn_desc">Suimon memfilter koneksi atau DNS langsung di perangkat tanpa server VPN eksternal.</string>
+    <string name="perm_vpn_action">Berikan Izin</string>
+    <string name="perm_notif_title">Izin Notifikasi</string>
+    <string name="perm_notif_desc">Diperlukan untuk menampilkan status Foreground Service firewall secara persisten.</string>
+    <string name="perm_notif_action">Aktifkan</string>
+    <string name="perm_alarm_title">Izin Jadwal Akurat</string>
+    <string name="perm_alarm_desc">Aktifkan agar jadwal fokus otomatis menyala dan berakhir tepat waktu.</string>
+    <string name="perm_alarm_action">Atur Izin</string>
+    <string name="perm_complete_lockdown_title">Lengkapi %1$s</string>
+    <string name="perm_complete_lockdown_desc">Aktifkan keduanya di Pengaturan VPN Sistem agar tidak bisa dibypass. Internet tetap lancar lewat Full-Tunnel Lockdown.</string>
+    <string name="perm_complete_lockdown_action">Aktifkan</string>
+
+    <!-- Tab DNS -->
+    <string name="dns_mode_notice">Saat ini mode aktif adalah Per-App Firewall. Aktifkan mode Force Custom DNS agar pengaturan DNS ini dipakai.</string>
+    <string name="btn_use_mode">Pakai</string>
+    <string name="dns_locked_banner">Server Upstream DNS &amp; Domain Blocklist dikunci selama perlindungan aktif.</string>
+    <string name="dns_upstream_title">Server Upstream Family DNS</string>
+    <string name="dns_upstream_desc">Hanya preset Family DNS &amp; Custom IPv4. Query DNS diteruskan aman via DoH/UDP/DoT.</string>
+    <string name="dns_preset_adguard_family_desc">Blokir iklan, tracker, konten dewasa &amp; SafeSearch (DoH/UDP)</string>
+    <string name="dns_preset_cloudflare_family_desc">Cepat, blokir malware &amp; konten dewasa (DoH/UDP)</string>
+    <string name="dns_preset_cleanbrowsing_family_desc">Filter keluarga ketat &amp; SafeSearch (DoH/UDP)</string>
+    <string name="dns_preset_custom_desc">Gunakan server DNS IPv4 pilihanmu sendiri (UDP/DoT)</string>
+    <string name="dns_primary_label">Primary DNS (IPv4)</string>
+    <string name="dns_secondary_label">Secondary DNS (Opsional)</string>
+    <string name="dns_invalid_ipv4">Format IPv4 tidak valid</string>
+    <string name="dns_saved">DNS Custom Tersimpan</string>
+    <string name="dns_save_btn">Simpan DNS Custom</string>
+    <string name="dns_blocklist_title">Custom Domain Blocklist (%1$d)</string>
+    <string name="dns_blocklist_desc">Domain di bawah langsung dibalas NXDOMAIN secara lokal dan koneksi HTTPS-nya diputus (termasuk semua subdomain).</string>
+    <string name="dns_domain_placeholder">mis. tiktok.com, x.com</string>
+    <string name="dns_blocklist_empty">Belum ada domain custom. Semua query difilter oleh %1$s.</string>
+    <string name="dns_private_dns_tip">Tip: Pastikan Private DNS Android diatur ke Nonaktif/Otomatis dan Secure DNS Chrome ke default agar filter berjalan maksimal.</string>
+
+    <!-- Tab Aplikasi -->
+    <string name="apps_mode_notice">Pemblokiran per-aplikasi aktif saat memakai mode Per-App Firewall.</string>
+    <string name="apps_locked_banner">Daftar aplikasi dikunci selama perlindungan aktif agar tidak bisa diubah sembarangan.</string>
+    <string name="apps_search_placeholder">Cari aplikasi atau paket…</string>
+    <string name="apps_filter_blocked">Diblokir (%1$d)</string>
+    <string name="apps_filter_system">Aplikasi Sistem</string>
+    <string name="apps_empty">Tidak ada aplikasi yang cocok.</string>
+
+    <!-- Tab Setelan -->
+    <string name="settings_language_title">Bahasa / Language</string>
+    <string name="settings_language_desc">Pilih bahasa tampilan aplikasi Suimon.</string>
+    <string name="settings_phrase_title">Frasa Konfirmasi Kustom (Anti-Impuls)</string>
+    <string name="settings_phrase_desc">Frasa ini wajib diketik ulang sebelum bisa mematikan gerbang. Minimal 50 karakter.</string>
+    <string name="settings_phrase_hint">Tulis sesuatu yang bakal kamu sesali jika melanggar fokus malam ini… (min. 50 huruf)</string>
+    <string name="settings_phrase_min_error">%1$d / %2$d karakter — tambahkan %3$d karakter lagi.</string>
+    <string name="settings_phrase_valid">%1$d karakter • Siap disimpan sebagai frasa wajib.</string>
+    <string name="settings_phrase_save">Simpan Frasa Kustom</string>
+    <string name="settings_phrase_saved">Frasa Kustom Tersimpan</string>
+    <string name="settings_phrase_reset">Pakai Default</string>
+    <string name="settings_phrase_locked">Frasa kustom dikunci selama gerbang sedang aktif.</string>
+    <string name="settings_anti_kill_title">Perlindungan Anti-Kill &amp; Anti-Uninstall</string>
+    <string name="settings_anti_kill_desc">Aktifkan semua lapisan di bawah agar Suimon tahan terhadap Force Stop, Uninstall cepat, Disconnect, dan pembatasan OEM:</string>
+    <string name="settings_perm_device_admin_title">Device Admin (Anti-Uninstall)</string>
+    <string name="settings_perm_device_owner_title">Device Owner (Anti-Uninstall)</string>
+    <string name="settings_perm_overlay_title">Buka Otomatis Saat VPN Terputus</string>
+    <string name="settings_perm_battery_title">Bebas Optimasi Baterai</string>
+    <string name="settings_perm_always_on_vpn_title">Always-On VPN Sistem</string>
+    <string name="btn_enable">Aktifkan</string>
+    <string name="status_active_check">Aktif ✓</string>
+    <string name="settings_mandatory_lockdown_title">Wajibkan Always-On &amp; Block Without VPN</string>
+    <string name="settings_mandatory_lockdown_desc">Munculkan popup paksa &amp; peringatan berulang jika salah satunya dimatikan saat mode fokus aktif.</string>
+
+    <!-- Dialog wajib Lockdown -->
+    <string name="guard_title">Wajib Aktifkan Perlindungan VPN</string>
+    <string name="guard_body">Suimon mendeteksi perlindungan sistem nonaktif (biasanya setelah Disconnect/Forget dari Pengaturan). Aktifkan kembali kedua opsi berikut pada profil VPN Suimon:</string>
+    <string name="guard_always_on_ok">✓ Always-on VPN aktif</string>
+    <string name="guard_always_on_missing">✗ Always-on VPN belum aktif</string>
+    <string name="guard_lockdown_ok">✓ Block connections without VPN aktif</string>
+    <string name="guard_lockdown_missing">✗ Block connections without VPN belum aktif</string>
+    <string name="guard_open_settings_btn">Aktifkan</string>
+
+    <!-- Tombol umum -->
+    <string name="btn_cancel">Batal</string>
+    <string name="btn_save">Simpan</string>
+    <string name="btn_stay_focused">Tetap Fokus</string>
+
+    <!-- Ritual 4 Tahap Membuka Gerbang -->
+    <string name="ritual_title">Ritual Membuka Gerbang</string>
+    <string name="ritual_step1_badge">TAHAP 1 DARI 4 • PERINGATAN &amp; REFLEKSI</string>
+    <string name="ritual_warning_heading">Berhenti Sejenak Sebelum Membuka Gerbang</string>
+    <string name="ritual_warning_essay">Kamu menyalakan Suimon di saat pikiranmu sedang jernih — bukan tanpa alasan.\n\nKetika dorongan sesaat datang untuk membuka gerbang ini, ingat kembali kenapa kamu membangun batas ini dari awal. Lima menit yang terasa sebentar saja hampir selalu berubah menjadi berjam-jam waktu yang hilang, rasa lelah, tidur yang berantakan, dan penyesalan esok pagi.\n\nMenonaktifkan gerbang saat ini akan:\n• Membuka kembali seluruh akses domain, situs, dan aplikasi pengganggu yang sudah kamu blokir.\n• Memutus perisai Family DNS dan pelindung anti-bypass Chrome.\n• Menjeda jadwal fokus otomatis hingga sesi berikutnya dimulai.\n• Menonaktifkan perlindungan Always-On VPN yang sedang menjaga ketenanganmu.\n\nTanyakan pada dirimu sendiri dengan jujur: apakah yang ingin kamu buka sekarang benar-benar mendesak dan penting, atau sekadar pelarian sesaat dari rasa bosan, lelah, atau stres?\n\nKamu masih bisa memilih untuk menutup halaman ini sekarang dan kembali beristirahat atau melanjutkan hal yang benar-benar berarti bagimu.</string>
+    <string name="ritual_checkbox_label">Saya sudah membaca seluruh peringatan di atas dengan sadar dan memahami konsekuensinya.</string>
+    <string name="ritual_wait_countdown">Tunggu %1$d detik untuk lanjut…</string>
+    <string name="ritual_next_btn">Lanjutkan</string>
+    <string name="ritual_back_to_focus_btn">Kembali &amp; Tetap Fokus</string>
+    <string name="ritual_step2_title">Tahap 2/4 • Ketik Frasa Kesadaran</string>
+    <string name="ritual_step2_subtitle">Ketik ulang kalimat di bawah ini secara manual (tempel/paste dinonaktifkan). Setelah cocok, tunggu 10 detik sebelum lanjut:</string>
+    <string name="ritual_step2_placeholder">Ketik manual di sini…</string>
+    <string name="ritual_step2_mismatch">%1$d / %2$d • Harus sesuai persis.</string>
+    <string name="ritual_step2_matched_wait">Frasa cocok! Tarik napas sejenak — tunggu %1$d detik untuk lanjut.</string>
+    <string name="ritual_step2_matched_ready">Frasa cocok! Tekan Lanjutkan ke tahap konfirmasi akhir.</string>
+    <string name="ritual_step2_paste_blocked">Tempel/paste tidak diperbolehkan. Ketik manual satu per satu.</string>
+    <string name="ritual_step2_next_btn">Lanjut ke Tahap 3</string>
+    <string name="ritual_step2_wait_btn">Tunggu %1$d detik…</string>
+    <string name="ritual_step3_title">Tahap 3/4 • Konfirmasi Akhir (Tahan 5 Detik)</string>
+    <string name="ritual_step3_subtitle">Tekan dan tahan tombol di bawah selama 5 detik penuh tanpa mengangkat jari:</string>
+    <string name="ritual_step3_your_words_label">Kata-kata yang baru saja kamu ketik:</string>
+    <string name="ritual_step3_hold_btn_idle">Tahan 5 Detik untuk Konfirmasi</string>
+    <string name="ritual_step3_hold_btn_active">Tahan terus… %1$s detik</string>
+    <string name="ritual_step3_hint">Jika jari terlepas sebelum 5 detik, progres langsung kembali ke 0%.</string>
+    <string name="ritual_step4_title">Tahap 4/4 • Kesadaran Terakhir</string>
+    <string name="ritual_step4_body">Ini adalah batas terakhir sebelum gerbang Suimon dimatikan sepenuhnya beserta perlindungan Always-On.\n\nTarik napas 5 detik. Jika kamu benar-benar yakin dan siap menanggung akibatnya, tekan OK setelah hitungan selesai.</string>
+    <string name="ritual_step4_wait_btn">Tunggu %1$d detik…</string>
+    <string name="ritual_step4_ok_btn">OK — Matikan Gerbang &amp; Always-On</string>
+    <string name="ritual_always_on_turn_off_toast">Gerbang Suimon dimatikan. Matikan juga toggle Always-on VPN di sini agar internet tetap lancar.</string>
+    <string name="default_deactivation_phrase">SAYA SADAR PENUH MEMBUKA GERBANG SUIMON DAN SIAP MENANGGUNG PENYESALAN BILA FOKUS SAYA HANCUR MALAM INI</string>
+
+    <!-- Device Admin -->
+    <string name="device_admin_explanation">Aktifkan Device Admin agar Suimon tidak mudah di-uninstall saat mode fokus berlangsung.</string>
+    <string name="device_admin_disable_warning_active">Mode fokus Suimon sedang aktif. Menonaktifkan Device Admin akan melemahkan perlindungan dan memungkinkan pencopotan aplikasi.</string>
+    <string name="device_admin_disable_warning_standby">Menonaktifkan Device Admin akan mengurangi perlindungan Suimon terhadap pencopotan cepat.</string>
+
+    <!-- Notifikasi & status runtime -->
+    <string name="notif_channel_active_name">Suimon Aktif</string>
+    <string name="notif_channel_active_desc">Menampilkan status gerbang fokus lokal.</string>
+    <string name="notif_channel_alert_name">Peringatan Suimon</string>
+    <string name="notif_channel_alert_desc">Peringatan jika perlindungan VPN terputus.</string>
+    <string name="notif_active_title">Suimon Aktif</string>
+    <string name="notif_standby_title">Suimon Stand-by</string>
+    <string name="notif_starting">Menyiapkan gerbang…</string>
+    <string name="notif_standby_body">Internet normal • Mulai %1$s</string>
+    <string name="notif_force_dns_body">%1$s • %2$d domain</string>
+    <string name="notif_per_app_body">%1$d aplikasi diblokir</string>
+    <string name="notif_disconnected_title">Suimon Terputus</string>
+    <string name="notif_disconnected_body">Ketuk untuk menyambungkan ulang.</string>
+    <string name="notif_lockdown_title">Aktifkan Always-On VPN</string>
+    <string name="notif_lockdown_body">Ketuk untuk mengaktifkan perlindungan VPN.</string>
+    <string name="status_note_standby_always_on">Stand-by Always-On hingga %1$s</string>
+    <string name="status_note_vpn_revoked">VPN terputus — ketuk untuk menyambungkan ulang.</string>
+</resources>
