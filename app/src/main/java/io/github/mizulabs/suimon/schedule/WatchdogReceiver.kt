@@ -49,7 +49,9 @@ class WatchdogReceiver : BroadcastReceiver() {
                         isReconnect = true,
                         attempt = attempt,
                     )
-                } else if (!shouldRun && SuimonVpnService.isTunnelActive) {
+                } else if (!shouldRun && SuimonVpnService.isTunnelActive &&
+                    !SuimonStateHolder.runtimeState.value.isStandbyPassThrough
+                ) {
                     Log.i(TAG, "Watchdog stopping VPN outside active focus window")
                     VpnController.stopVpnAuthorized(appContext)
                 }

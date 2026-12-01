@@ -60,7 +60,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             SuimonTheme {
-                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle(
+                    minActiveState = Lifecycle.State.RESUMED,
+                )
                 val lifecycleOwner = LocalLifecycleOwner.current
 
                 DisposableEffect(lifecycleOwner) {

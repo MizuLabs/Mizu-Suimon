@@ -59,15 +59,38 @@ object Ipv4PacketUtils {
         payload: ByteArray,
         payloadLength: Int = payload.size,
     ): ByteArray {
+        val totalLength = IPV4_HEADER_LEN + UDP_HEADER_LEN + payloadLength
+        val out = ByteArray(totalLength)
+        buildIpv4UdpPacketInto(srcIp, dstIp, srcPort, dstPort, payload, payloadLength, out)
+        return out
+    }
+
+    /**
+     * Zero-allocation IPv4 UDP packet builder writing into caller-owned [out].
+     * Returns total packet length in bytes.
+     */
+    fun buildIpv4UdpPacketInto(
+        srcIp: ByteArray,
+        dstIp: ByteArray,
+        srcPort: Int,
+        dstPort: Int,
+        payload: ByteArray,
+        payloadLength: Int = payload.size,
+        out: ByteArray,
+    ): Int {
         val udpLength = UDP_HEADER_LEN + payloadLength
         val totalLength = IPV4_HEADER_LEN + udpLength
-        val out = ByteArray(totalLength)
 
         out[0] = 0x45
+        out[1] = 0
         writeUInt16(out, 2, totalLength)
+        out[4] = 0
+        out[5] = 0
         writeUInt16(out, 6, 0x4000)
         out[8] = 64
         out[9] = PROTOCOL_UDP.toByte()
+        out[10] = 0
+        out[11] = 0
         System.arraycopy(srcIp, 0, out, 12, 4)
         System.arraycopy(dstIp, 0, out, 16, 4)
         writeUInt16(out, 10, LocalDnsSinkhole.computeIpv4Checksum(out, IPV4_HEADER_LEN))
@@ -80,7 +103,7 @@ object Ipv4PacketUtils {
         if (payloadLength > 0) {
             System.arraycopy(payload, 0, out, IPV4_HEADER_LEN + UDP_HEADER_LEN, payloadLength)
         }
-        return out
+        return totalLength
     }
 
     fun buildIpv4TcpPacket(
@@ -97,17 +120,59 @@ object Ipv4PacketUtils {
         payloadLength: Int = payload?.size ?: 0,
     ): ByteArray {
         val optionsLen = if (mssOption != null) 4 else 0
+        val totalLength = IPV4_HEADER_LEN + TCP_BASE_HEADER_LEN + optionsLen + payloadLength
+        val out = ByteArray(totalLength)
+        buildIpv4TcpPacketInto(
+            srcIp = srcIp,
+            dstIp = dstIp,
+            srcPort = srcPort,
+            dstPort = dstPort,
+            seq = seq,
+            ack = ack,
+            flags = flags,
+            windowSize = windowSize,
+            mssOption = mssOption,
+            payload = payload,
+            payloadLength = payloadLength,
+            out = out,
+        )
+        return out
+    }
+
+    /**
+     * Zero-allocation IPv4 TCP packet builder writing into caller-owned [out].
+     * Returns total packet length in bytes.
+     */
+    fun buildIpv4TcpPacketInto(
+        srcIp: ByteArray,
+        dstIp: ByteArray,
+        srcPort: Int,
+        dstPort: Int,
+        seq: Long,
+        ack: Long,
+        flags: Int,
+        windowSize: Int = 65_535,
+        mssOption: Int? = null,
+        payload: ByteArray? = null,
+        payloadLength: Int = payload?.size ?: 0,
+        out: ByteArray,
+    ): Int {
+        val optionsLen = if (mssOption != null) 4 else 0
         val tcpHeaderLen = TCP_BASE_HEADER_LEN + optionsLen
         val tcpTotalLen = tcpHeaderLen + payloadLength
         val totalLength = IPV4_HEADER_LEN + tcpTotalLen
-        val out = ByteArray(totalLength)
 
         // IPv4 Header
         out[0] = 0x45
+        out[1] = 0
         writeUInt16(out, 2, totalLength)
+        out[4] = 0
+        out[5] = 0
         writeUInt16(out, 6, 0x4000)
         out[8] = 64
         out[9] = PROTOCOL_TCP.toByte()
+        out[10] = 0
+        out[11] = 0
         System.arraycopy(srcIp, 0, out, 12, 4)
         System.arraycopy(dstIp, 0, out, 16, 4)
         writeUInt16(out, 10, LocalDnsSinkhole.computeIpv4Checksum(out, IPV4_HEADER_LEN))
@@ -136,7 +201,7 @@ object Ipv4PacketUtils {
 
         val tcpChecksum = computeIpv4TcpChecksum(out, tcpOffset, tcpTotalLen)
         writeUInt16(out, tcpOffset + 16, tcpChecksum)
-        return out
+        return totalLength
     }
 
     fun computeIpv4TcpChecksum(packet: ByteArray, tcpOffset: Int, tcpTotalLen: Int): Int {

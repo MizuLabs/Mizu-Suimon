@@ -15,35 +15,60 @@ object TcpResetBuilder {
     private const val TCP_FLAG_RST = 0x04
     private const val TCP_FLAG_ACK = 0x10
 
+    const val IPV4_RST_PACKET_LEN = IPV4_HEADER_LEN + TCP_HEADER_LEN
+    const val IPV6_RST_PACKET_LEN = IPV6_HEADER_LEN + TCP_HEADER_LEN
+
     fun buildTcpReset(packet: ByteArray, length: Int): ByteArray? {
         if (length < IPV4_HEADER_LEN + TCP_HEADER_LEN) return null
         val version = (packet[0].toInt() ushr 4) and 0x0F
         return when (version) {
-            4 -> buildIpv4TcpReset(packet, length)
-            6 -> buildIpv6TcpReset(packet, length)
+            4 -> {
+                val out = ByteArray(IPV4_RST_PACKET_LEN)
+                if (buildIpv4TcpResetInto(packet, length, out) > 0) out else null
+            }
+            6 -> {
+                val out = ByteArray(IPV6_RST_PACKET_LEN)
+                if (buildIpv6TcpResetInto(packet, length, out) > 0) out else null
+            }
             else -> null
         }
     }
 
-    private fun buildIpv4TcpReset(packet: ByteArray, length: Int): ByteArray? {
+    /**
+     * Zero-allocation TCP RST builder writing directly into caller-owned [outBuf]
+     * (must be at least [IPV6_RST_PACKET_LEN] = 60 bytes). Returns packet length or 0 if invalid.
+     */
+    fun buildTcpResetInto(packet: ByteArray, length: Int, outBuf: ByteArray): Int {
+        if (length < IPV4_HEADER_LEN + TCP_HEADER_LEN || outBuf.size < IPV6_RST_PACKET_LEN) return 0
+        val version = (packet[0].toInt() ushr 4) and 0x0F
+        return when (version) {
+            4 -> buildIpv4TcpResetInto(packet, length, outBuf)
+            6 -> buildIpv6TcpResetInto(packet, length, outBuf)
+            else -> 0
+        }
+    }
+
+    private fun buildIpv4TcpResetInto(packet: ByteArray, length: Int, out: ByteArray): Int {
         val ihl = (packet[0].toInt() and 0x0F) * 4
-        if (ihl < IPV4_HEADER_LEN || length < ihl + TCP_HEADER_LEN) return null
-        if ((packet[9].toInt() and 0xFF) != IP_PROTOCOL_TCP) return null
+        if (ihl < IPV4_HEADER_LEN || length < ihl + TCP_HEADER_LEN) return 0
+        if ((packet[9].toInt() and 0xFF) != IP_PROTOCOL_TCP) return 0
 
         val tcpHeaderLen = ((packet[ihl + 12].toInt() ushr 4) and 0x0F) * 4
-        if (tcpHeaderLen < TCP_HEADER_LEN || length < ihl + tcpHeaderLen) return null
+        if (tcpHeaderLen < TCP_HEADER_LEN || length < ihl + tcpHeaderLen) return 0
 
         val incomingFlags = packet[ihl + 13].toInt() and 0xFF
-        if ((incomingFlags and TCP_FLAG_RST) != 0) return null
+        if ((incomingFlags and TCP_FLAG_RST) != 0) return 0
 
         val incomingSeq = readUInt32(packet, ihl + 4)
         val incomingAck = readUInt32(packet, ihl + 8)
         val tcpPayloadLen = (length - ihl - tcpHeaderLen).coerceAtLeast(0)
 
-        val out = ByteArray(IPV4_HEADER_LEN + TCP_HEADER_LEN)
+        // Zero-fill header area so reused buffers never leak stale bytes
+        for (i in 0 until IPV4_RST_PACKET_LEN) out[i] = 0
+
         // IPv4 Header
         out[0] = 0x45
-        writeUInt16(out, 2, out.size)
+        writeUInt16(out, 2, IPV4_RST_PACKET_LEN)
         writeUInt16(out, 6, 0x4000) // DF
         out[8] = 64 // TTL
         out[9] = IP_PROTOCOL_TCP.toByte()
@@ -66,24 +91,25 @@ object TcpResetBuilder {
 
         val tcpChecksum = computeIpv4TcpChecksum(out, IPV4_HEADER_LEN, TCP_HEADER_LEN)
         writeUInt16(out, IPV4_HEADER_LEN + 16, tcpChecksum)
-        return out
+        return IPV4_RST_PACKET_LEN
     }
 
-    private fun buildIpv6TcpReset(packet: ByteArray, length: Int): ByteArray? {
-        if (length < IPV6_HEADER_LEN + TCP_HEADER_LEN) return null
-        if ((packet[6].toInt() and 0xFF) != IP_PROTOCOL_TCP) return null
+    private fun buildIpv6TcpResetInto(packet: ByteArray, length: Int, out: ByteArray): Int {
+        if (length < IPV6_HEADER_LEN + TCP_HEADER_LEN) return 0
+        if ((packet[6].toInt() and 0xFF) != IP_PROTOCOL_TCP) return 0
 
         val tcpHeaderLen = ((packet[IPV6_HEADER_LEN + 12].toInt() ushr 4) and 0x0F) * 4
-        if (tcpHeaderLen < TCP_HEADER_LEN || length < IPV6_HEADER_LEN + tcpHeaderLen) return null
+        if (tcpHeaderLen < TCP_HEADER_LEN || length < IPV6_HEADER_LEN + tcpHeaderLen) return 0
 
         val incomingFlags = packet[IPV6_HEADER_LEN + 13].toInt() and 0xFF
-        if ((incomingFlags and TCP_FLAG_RST) != 0) return null
+        if ((incomingFlags and TCP_FLAG_RST) != 0) return 0
 
         val incomingSeq = readUInt32(packet, IPV6_HEADER_LEN + 4)
         val incomingAck = readUInt32(packet, IPV6_HEADER_LEN + 8)
         val tcpPayloadLen = (length - IPV6_HEADER_LEN - tcpHeaderLen).coerceAtLeast(0)
 
-        val out = ByteArray(IPV6_HEADER_LEN + TCP_HEADER_LEN)
+        for (i in 0 until IPV6_RST_PACKET_LEN) out[i] = 0
+
         // IPv6 Header
         out[0] = 0x60 // Version 6
         writeUInt16(out, 4, TCP_HEADER_LEN) // Payload length
@@ -106,7 +132,7 @@ object TcpResetBuilder {
 
         val tcpChecksum = computeIpv6TcpChecksum(out, IPV6_HEADER_LEN, TCP_HEADER_LEN)
         writeUInt16(out, IPV6_HEADER_LEN + 16, tcpChecksum)
-        return out
+        return IPV6_RST_PACKET_LEN
     }
 
     private fun populateTcpResetHeader(

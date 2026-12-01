@@ -1,9 +1,16 @@
 package io.github.mizulabs.suimon.vpn
 
+import android.os.SystemClock
 import android.util.Log
 import io.github.mizulabs.suimon.data.SuimonPreferences
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -26,6 +33,7 @@ import javax.net.ssl.SSLSocketFactory
  * with in-flight query deduplication, TLS Keep-Alive socket pooling (~25ms per query), and
  * a 5-minute 1024-entry RAM cache.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class LocalDnsForwarder(
     private val protectAndBindUdp: (DatagramSocket) -> Boolean,
     private val protectAndBindTcp: (Socket) -> Boolean,
@@ -33,6 +41,8 @@ class LocalDnsForwarder(
     private val secondaryDns: String,
     private val dohHost: String = "",
     private val dohPath: String = "/dns-query",
+    private val reaperScope: CoroutineScope? = null,
+    private val dnsDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(8),
 ) {
     private data class CacheKey(val qname: String, val qtype: Int)
     private data class CacheEntry(val responseTemplate: ByteArray, val expiresAtMs: Long)
@@ -41,7 +51,7 @@ class LocalDnsForwarder(
         val rawSocket: Socket,
         val sslSocket: SSLSocket,
         val input: BufferedInputStream,
-        @Volatile var lastUsedMs: Long = System.currentTimeMillis(),
+        @Volatile var lastUsedMs: Long = SystemClock.elapsedRealtime(),
     ) {
         fun closeQuietly() {
             runCatching { sslSocket.close() }
@@ -53,12 +63,48 @@ class LocalDnsForwarder(
     private val responseCache = ConcurrentHashMap<CacheKey, CacheEntry>()
     private val inFlight = ConcurrentHashMap<CacheKey, CompletableDeferred<ByteArray?>>()
     private val dohPool = ConcurrentLinkedDeque<PooledDohConn>()
+    private val reaperLock = Any()
+    private var idleReaperJob: Job? = null
 
     fun clearCache() {
         responseCache.clear()
     }
 
+    /**
+     * Proactively closes idle DoH TLS sockets (or all pooled sockets when [forceCloseAll] is true,
+     * e.g., when screen turns off) so radio/modem never wakes up for stale Keep-Alive sockets.
+     */
+    fun evictIdleConnections(forceCloseAll: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        val keep = ArrayList<PooledDohConn>()
+        while (true) {
+            val conn = dohPool.pollFirst() ?: break
+            val expired = forceCloseAll ||
+                (now - conn.lastUsedMs) >= POOL_IDLE_TTL_MS ||
+                conn.sslSocket.isClosed ||
+                !conn.sslSocket.isConnected
+            if (expired) {
+                conn.closeQuietly()
+            } else {
+                keep.add(conn)
+            }
+        }
+        for (conn in keep) {
+            dohPool.offerLast(conn)
+        }
+        if (dohPool.isEmpty()) {
+            synchronized(reaperLock) {
+                idleReaperJob?.cancel()
+                idleReaperJob = null
+            }
+        }
+    }
+
     fun close() {
+        synchronized(reaperLock) {
+            idleReaperJob?.cancel()
+            idleReaperJob = null
+        }
         responseCache.clear()
         while (true) {
             val conn = dohPool.pollFirst() ?: break
@@ -83,7 +129,7 @@ class LocalDnsForwarder(
 
             try {
                 val reply = concurrencyGate.withPermit {
-                    withContext(Dispatchers.IO) {
+                    withContext(dnsDispatcher) {
                         resolveUpstream(dnsPayload)
                     }
                 }
@@ -107,7 +153,7 @@ class LocalDnsForwarder(
         }
 
         return concurrencyGate.withPermit {
-            withContext(Dispatchers.IO) {
+            withContext(dnsDispatcher) {
                 resolveUpstream(dnsPayload)
             }
         }
@@ -165,10 +211,10 @@ class LocalDnsForwarder(
     }
 
     private fun borrowPooledConn(serverIp: String): PooledDohConn? {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         while (true) {
             val candidate = dohPool.pollFirst() ?: return null
-            val expired = (now - candidate.lastUsedMs) > POOL_IDLE_TTL_MS
+            val expired = (now - candidate.lastUsedMs) >= POOL_IDLE_TTL_MS
             val dead = candidate.sslSocket.isClosed || !candidate.sslSocket.isConnected
             if (expired || dead) {
                 candidate.closeQuietly()
@@ -182,11 +228,25 @@ class LocalDnsForwarder(
     }
 
     private fun returnPooledConn(conn: PooledDohConn) {
-        conn.lastUsedMs = System.currentTimeMillis()
+        conn.lastUsedMs = SystemClock.elapsedRealtime()
         if (dohPool.size < MAX_POOLED_CONNS && !conn.sslSocket.isClosed) {
             dohPool.offerFirst(conn)
+            armIdleReaper()
         } else {
             conn.closeQuietly()
+        }
+    }
+
+    private fun armIdleReaper() {
+        val scope = reaperScope ?: return
+        synchronized(reaperLock) {
+            if (idleReaperJob?.isActive == true) return
+            idleReaperJob = scope.launch(Dispatchers.IO) {
+                while (dohPool.isNotEmpty()) {
+                    delay(POOL_IDLE_TTL_MS)
+                    evictIdleConnections(forceCloseAll = false)
+                }
+            }
         }
     }
 
@@ -200,6 +260,7 @@ class LocalDnsForwarder(
                 return null
             }
             rawSock.tcpNoDelay = true
+            rawSock.keepAlive = false
             rawSock.soTimeout = DOH_TIMEOUT_MS
             rawSock.connect(InetSocketAddress(InetAddress.getByName(serverIp), 443), DOH_TIMEOUT_MS)
 
@@ -313,82 +374,7 @@ class LocalDnsForwarder(
     }
 
     private fun readHttpBody(input: BufferedInputStream): Pair<ByteArray, Boolean>? {
-        val statusLine = readAsciiLine(input) ?: return null
-        if (!statusLine.contains(" 200")) return null
-
-        var contentLength = -1
-        var isChunked = false
-        var connectionClose = false
-        while (true) {
-            val line = readAsciiLine(input) ?: return null
-            if (line.isEmpty()) break
-            val lower = line.lowercase()
-            if (lower.startsWith("content-length:")) {
-                contentLength = lower.substringAfter(":").trim().toIntOrNull() ?: -1
-            } else if (lower.startsWith("transfer-encoding:") && lower.contains("chunked")) {
-                isChunked = true
-            } else if (lower.startsWith("connection:") && lower.contains("close")) {
-                connectionClose = true
-            }
-        }
-
-        if (isChunked) {
-            val baos = ByteArrayOutputStream()
-            while (true) {
-                val sizeLine = readAsciiLine(input)?.trim() ?: break
-                val chunkSize = sizeLine.substringBefore(";").toIntOrNull(16) ?: break
-                if (chunkSize == 0) {
-                    readAsciiLine(input)
-                    break
-                }
-                val chunk = ByteArray(chunkSize)
-                if (!readFully(input, chunk)) return null
-                baos.write(chunk)
-                readAsciiLine(input)
-            }
-            val bytes = baos.toByteArray()
-            return if (bytes.size >= 12) bytes to connectionClose else null
-        }
-
-        if (contentLength in 12..MAX_DNS_RESPONSE_SIZE) {
-            val body = ByteArray(contentLength)
-            return if (readFully(input, body)) body to connectionClose else null
-        }
-
-        // Unknown length without chunked encoding -> read until EOF and mark socket for close
-        val baos = ByteArrayOutputStream()
-        val buf = ByteArray(1024)
-        while (true) {
-            val n = input.read(buf)
-            if (n <= 0) break
-            baos.write(buf, 0, n)
-            if (baos.size() > MAX_DNS_RESPONSE_SIZE) break
-        }
-        val bytes = baos.toByteArray()
-        return if (bytes.size >= 12) bytes to true else null
-    }
-
-    private fun readAsciiLine(input: BufferedInputStream): String? {
-        val sb = StringBuilder()
-        var sawAny = false
-        while (true) {
-            val b = input.read()
-            if (b == -1) return if (sawAny) sb.toString() else null
-            sawAny = true
-            if (b == '\n'.code) break
-            if (b != '\r'.code) sb.append(b.toChar())
-        }
-        return sb.toString()
-    }
-
-    private fun readFully(input: BufferedInputStream, target: ByteArray): Boolean {
-        var offset = 0
-        while (offset < target.size) {
-            val n = input.read(target, offset, target.size - offset)
-            if (n <= 0) return false
-            offset += n
-        }
-        return true
+        return parseHttpBody(input)
     }
 
     private fun extractCacheKey(dnsPayload: ByteArray): CacheKey? {
@@ -431,10 +417,111 @@ class LocalDnsForwarder(
         private const val UDP_TIMEOUT_MS = 1_000
         private const val DOH_TIMEOUT_MS = 2_500
         private const val MAX_DNS_RESPONSE_SIZE = 4_096
-        private const val MAX_CONCURRENT_QUERIES = 32
+        internal const val MAX_HTTP_BODY_BYTES = 65_536
+        private const val MAX_HTTP_HEADER_LINES = 64
+        private const val MAX_HTTP_LINE_LEN = 4_096
+        private const val MAX_CONCURRENT_QUERIES = 16
         private const val MAX_CACHE_ENTRIES = 1_024
         private const val CACHE_TTL_MS = 300_000L
         private const val MAX_POOLED_CONNS = 4
-        private const val POOL_IDLE_TTL_MS = 25_000L
+        private const val POOL_IDLE_TTL_MS = 20_000L
+
+        /**
+         * Parses an HTTP/1.1 DoH response body with strict 64 KB ([MAX_HTTP_BODY_BYTES]) bounds on
+         * per-chunk size, cumulative chunked body size, Content-Length, and EOF reads to prevent OOM.
+         */
+        internal fun parseHttpBody(input: BufferedInputStream): Pair<ByteArray, Boolean>? {
+            val statusLine = readAsciiLine(input) ?: return null
+            if (!statusLine.contains(" 200")) return null
+
+            var contentLength = -1
+            var isChunked = false
+            var connectionClose = false
+            var headerLines = 0
+            while (true) {
+                val line = readAsciiLine(input) ?: return null
+                if (line.isEmpty()) break
+                if (++headerLines > MAX_HTTP_HEADER_LINES) return null
+                val lower = line.lowercase()
+                if (lower.startsWith("content-length:")) {
+                    contentLength = lower.substringAfter(":").trim().toIntOrNull() ?: return null
+                } else if (lower.startsWith("transfer-encoding:") && lower.contains("chunked")) {
+                    isChunked = true
+                } else if (lower.startsWith("connection:") && lower.contains("close")) {
+                    connectionClose = true
+                }
+            }
+
+            if (isChunked) {
+                val baos = ByteArrayOutputStream()
+                var totalBytes = 0
+                while (true) {
+                    val sizeLine = readAsciiLine(input)?.trim() ?: return null
+                    val chunkSizeLong = sizeLine.substringBefore(";").toLongOrNull(16) ?: return null
+                    if (chunkSizeLong < 0L || chunkSizeLong > MAX_HTTP_BODY_BYTES.toLong()) {
+                        return null
+                    }
+                    val chunkSize = chunkSizeLong.toInt()
+                    if (chunkSize == 0) {
+                        readAsciiLine(input)
+                        break
+                    }
+                    if (totalBytes + chunkSize > MAX_HTTP_BODY_BYTES) {
+                        return null
+                    }
+                    val chunk = ByteArray(chunkSize)
+                    if (!readFully(input, chunk)) return null
+                    baos.write(chunk)
+                    totalBytes += chunkSize
+                    readAsciiLine(input)
+                }
+                val bytes = baos.toByteArray()
+                return if (bytes.size >= 12) bytes to connectionClose else null
+            }
+
+            if (contentLength >= 0) {
+                if (contentLength < 12 || contentLength > MAX_HTTP_BODY_BYTES) return null
+                val body = ByteArray(contentLength)
+                return if (readFully(input, body)) body to connectionClose else null
+            }
+
+            // Unknown length without chunked encoding -> read until EOF capped at 64 KB
+            val baos = ByteArrayOutputStream()
+            val buf = ByteArray(1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                if (baos.size() + n > MAX_HTTP_BODY_BYTES) return null
+                baos.write(buf, 0, n)
+            }
+            val bytes = baos.toByteArray()
+            return if (bytes.size >= 12) bytes to true else null
+        }
+
+        private fun readAsciiLine(input: BufferedInputStream): String? {
+            val sb = StringBuilder()
+            var sawAny = false
+            while (true) {
+                val b = input.read()
+                if (b == -1) return if (sawAny) sb.toString() else null
+                sawAny = true
+                if (b == '\n'.code) break
+                if (b != '\r'.code) {
+                    if (sb.length >= MAX_HTTP_LINE_LEN) return null
+                    sb.append(b.toChar())
+                }
+            }
+            return sb.toString()
+        }
+
+        private fun readFully(input: BufferedInputStream, target: ByteArray): Boolean {
+            var offset = 0
+            while (offset < target.size) {
+                val n = input.read(target, offset, target.size - offset)
+                if (n <= 0) return false
+                offset += n
+            }
+            return true
+        }
     }
 }

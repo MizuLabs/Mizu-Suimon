@@ -1,8 +1,10 @@
 package io.github.mizulabs.suimon.vpn.forwarder
 
+import android.os.SystemClock
 import android.util.Log
 import io.github.mizulabs.suimon.vpn.DnsPacketCodec
 import io.github.mizulabs.suimon.vpn.PacketInspector
+import io.github.mizulabs.suimon.vpn.TcpRstRateLimiter
 import io.github.mizulabs.suimon.vpn.TlsSniParser
 import kotlinx.coroutines.CoroutineScope
 import java.io.ByteArrayOutputStream
@@ -19,16 +21,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 
 /**
- * High-performance, single-thread NIO [Selector] IPv4 TCP forwarder.
+ * Battery-optimized, single-thread NIO [Selector] IPv4 TCP forwarder.
  *
- * Replaces thread-per-socket blocking I/O (which starved Dispatchers.IO under Chrome concurrency)
- * with a single non-blocking event loop handling 512+ simultaneous TCP/HTTPS sessions using
- * just 1 thread, zero `SocketAdaptor` blockingLock contention, and multi-segment TLS SNI inspection.
+ * - Blocks infinitely in kernel `Selector.select()` when idle (`sessions.isEmpty()`) for 0% idle CPU.
+ * - When sessions are active, computes exact deadline timeout to the soonest expiring session rather
+ *   than polling every second.
+ * - Reuses a single pre-allocated [ByteBuffer] and TX packet [ByteArray] on the selector thread
+ *   (zero per-packet TX allocations).
+ * - Applies [TcpRstRateLimiter] to stateless/blocked RST replies to stop aggressive retry storms.
  */
 class LocalTcpForwarder(
     @Suppress("UNUSED_PARAMETER") scope: CoroutineScope,
     private val protectSocket: (Socket) -> Boolean,
-    private val writeToTun: (ByteArray) -> Unit,
+    private val writeToTun: (ByteArray, Int) -> Unit,
+    private val rstRateLimiter: TcpRstRateLimiter = TcpRstRateLimiter(),
     private val isFilterActiveProvider: () -> Boolean = { true },
     private val blockedDomainsProvider: () -> Set<String>,
     private val onSniBlocked: (String) -> Unit,
@@ -54,7 +60,7 @@ class LocalTcpForwarder(
         var state: TcpState,
         var clientSeq: Long,
         var serverSeq: Long,
-        var lastActiveMs: Long = System.currentTimeMillis(),
+        var lastActiveMs: Long = SystemClock.elapsedRealtime(),
         var sniResolved: Boolean = false,
         var resolvedSniHost: String? = null,
         val tlsHelloBuffer: ByteArrayOutputStream = ByteArrayOutputStream(2048),
@@ -66,7 +72,13 @@ class LocalTcpForwarder(
     private val sessions = ConcurrentHashMap<SessionKey, TcpSession>()
     private val pendingTasks = ConcurrentLinkedQueue<() -> Unit>()
     private val running = AtomicBoolean(true)
-    private val selector: Selector = Selector.open()
+
+    @Volatile
+    private var selector: Selector = Selector.open()
+
+    // Reusable single-thread selector TX buffer (IPv4 20B + TCP 24B + MSS 1360B = 1404B)
+    private val txPacketBuf = ByteArray(Ipv4PacketUtils.IPV4_HEADER_LEN + Ipv4PacketUtils.TCP_BASE_HEADER_LEN + 4 + TCP_MSS)
+
     private val selectorThread: Thread = Thread(::runSelectorLoop, "SuimonTcpSelector").apply {
         isDaemon = true
         priority = Thread.NORM_PRIORITY
@@ -118,7 +130,7 @@ class LocalTcpForwarder(
                     )
             }
             for (session in targets) {
-                resetAndCloseOnSelector(session, 0)
+                resetAndCloseOnSelector(session, 0, rateLimit = false)
             }
         }
     }
@@ -128,7 +140,7 @@ class LocalTcpForwarder(
         enqueue {
             val all = sessions.values.toList()
             for (session in all) {
-                resetAndCloseOnSelector(session, 0)
+                resetAndCloseOnSelector(session, 0, rateLimit = false)
             }
         }
     }
@@ -150,28 +162,58 @@ class LocalTcpForwarder(
 
     private fun runSelectorLoop() {
         val readBuf = ByteBuffer.allocate(TCP_MSS)
-        var lastReapMs = System.currentTimeMillis()
+        var consecutiveZeroSelects = 0
 
         try {
             while (running.get() && selector.isOpen) {
                 drainPendingTasks()
+                if (!running.get()) break
+
+                val currentSelector = selector
+                var wasBlockingSelect = false
+                var selectTimeoutMs = 0L
+                val selectStartNs = System.nanoTime()
 
                 val readyCount = try {
-                    selector.select(SELECT_TIMEOUT_MS)
+                    if (sessions.isEmpty()) {
+                        // 100% blocking kernel wait — zero CPU wakeups when idle!
+                        wasBlockingSelect = true
+                        currentSelector.select()
+                    } else {
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val timeoutMs = computeNextExpiryTimeoutMs(nowMs)
+                        if (timeoutMs <= 0L) {
+                            reapExpiredSessions(nowMs)
+                            consecutiveZeroSelects = 0
+                            continue
+                        }
+                        selectTimeoutMs = timeoutMs
+                        currentSelector.select(timeoutMs)
+                    }
                 } catch (_: Exception) {
                     if (!running.get()) break
+                    consecutiveZeroSelects = 0
                     continue
                 }
 
+                val selectElapsedNs = System.nanoTime() - selectStartNs
+                val hadPendingWakeup = pendingTasks.isNotEmpty()
+
                 drainPendingTasks()
+                if (!running.get()) break
 
                 if (readyCount > 0) {
-                    val iter = selector.selectedKeys().iterator()
+                    consecutiveZeroSelects = 0
+                    val iter = currentSelector.selectedKeys().iterator()
                     while (iter.hasNext()) {
                         val selKey = iter.next()
                         iter.remove()
                         if (!selKey.isValid) continue
-                        val session = selKey.attachment() as? TcpSession ?: continue
+                        val session = selKey.attachment() as? TcpSession
+                        if (session == null) {
+                            runCatching { selKey.cancel() }
+                            continue
+                        }
 
                         try {
                             if (selKey.isConnectable) {
@@ -185,15 +227,32 @@ class LocalTcpForwarder(
                             }
                         } catch (e: Exception) {
                             Log.d(TAG, "TCP session :${session.key.dstPort} error: ${e.message}")
-                            resetAndCloseOnSelector(session, 0)
+                            resetAndCloseOnSelector(session, 0, rateLimit = true)
                         }
                     }
+                } else if (!hadPendingWakeup &&
+                    selectElapsedNs < SPIN_THRESHOLD_NS &&
+                    (wasBlockingSelect || selectTimeoutMs >= SPIN_MIN_TIMEOUT_MS)
+                ) {
+                    // Netty-style Zero-Selected-Keys Spin Detector:
+                    // Protects against Android/Linux epoll returning 0 immediately in a tight loop.
+                    consecutiveZeroSelects++
+                    if (consecutiveZeroSelects >= MAX_ZERO_SELECT_SPINS) {
+                        Log.w(
+                            TAG,
+                            "Detected NIO TCP Selector spin ($consecutiveZeroSelects zero-selects < 5ms); rebuilding selector",
+                        )
+                        consecutiveZeroSelects = 0
+                        if (!rebuildSelectorOnLoop()) {
+                            runCatching { Thread.sleep(1L) }
+                        }
+                    }
+                } else {
+                    consecutiveZeroSelects = 0
                 }
 
-                val now = System.currentTimeMillis()
-                if (now - lastReapMs >= REAP_INTERVAL_MS) {
-                    lastReapMs = now
-                    reapExpiredSessions(now)
+                if (sessions.isNotEmpty()) {
+                    reapExpiredSessions(SystemClock.elapsedRealtime())
                 }
             }
         } catch (e: Exception) {
@@ -206,6 +265,53 @@ class LocalTcpForwarder(
             all.forEach { closeSessionResources(it) }
             runCatching { selector.close() }
         }
+    }
+
+    private fun rebuildSelectorOnLoop(): Boolean {
+        val oldSelector = selector
+        val newSelector = runCatching { Selector.open() }.getOrNull() ?: return false
+        var migrated = 0
+        for (session in sessions.values.toList()) {
+            val ch = session.channel
+            val oldKey = session.selectionKey
+            if (ch == null || !ch.isOpen || oldKey == null || !oldKey.isValid) {
+                detachChannelOnSelector(session)
+                continue
+            }
+            val ops = runCatching { oldKey.interestOps() }.getOrDefault(0)
+            runCatching { oldKey.cancel() }
+            if (ops == 0) {
+                detachChannelOnSelector(session)
+                continue
+            }
+            val newKey = runCatching { ch.register(newSelector, ops, session) }.getOrNull()
+            if (newKey != null) {
+                session.selectionKey = newKey
+                migrated++
+            } else {
+                resetAndCloseOnSelector(session, 0, rateLimit = false)
+            }
+        }
+        selector = newSelector
+        runCatching { oldSelector.close() }
+        Log.i(TAG, "Rebuilt TCP NIO Selector cleanly (migrated $migrated channels)")
+        return true
+    }
+
+    private fun computeNextExpiryTimeoutMs(nowMs: Long): Long {
+        var soonestRemaining = Long.MAX_VALUE
+        for (session in sessions.values) {
+            val timeout = when (session.state) {
+                TcpState.CONNECTING -> CONNECT_TIMEOUT_MS
+                TcpState.FIN_WAIT -> FIN_WAIT_TIMEOUT_MS
+                else -> SESSION_IDLE_TIMEOUT_MS
+            }
+            val remaining = (session.lastActiveMs + timeout) - nowMs
+            if (remaining < soonestRemaining) {
+                soonestRemaining = remaining
+            }
+        }
+        return if (soonestRemaining == Long.MAX_VALUE) 0L else soonestRemaining.coerceAtLeast(0L)
     }
 
     private fun drainPendingTasks() {
@@ -244,13 +350,15 @@ class LocalTcpForwarder(
 
         val session = sessions[key]
         if (session == null) {
-            if (!isFin) {
+            if (!isFin && rstRateLimiter.allowIpv4Target(key.dstIpInt, key.dstPort)) {
                 sendStatelessRst(srcIp, dstIp, key.srcPort, key.dstPort, incomingSeq, incomingAck, isAck, payloadLen)
             }
             return
         }
 
-        session.lastActiveMs = System.currentTimeMillis()
+        if (session.state != TcpState.FIN_WAIT) {
+            session.lastActiveMs = SystemClock.elapsedRealtime()
+        }
 
         if (payload != null && payloadLen > 0) {
             val seqDiff = (incomingSeq - session.clientSeq).toInt()
@@ -260,7 +368,7 @@ class LocalTcpForwarder(
                 if (!session.sniResolved && key.dstPort == 443) {
                     val blocked = inspectAndBufferTlsClientHello(session, payload, enforceFilter = isFilterActiveProvider())
                     if (blocked) {
-                        resetAndCloseOnSelector(session, 0)
+                        resetAndCloseOnSelector(session, 0, rateLimit = true)
                         return
                     }
                 } else {
@@ -323,7 +431,7 @@ class LocalTcpForwarder(
             if (!protectSocket(sock)) {
                 Log.w(TAG, "VpnService.protect() failed for NIO TCP socket")
                 runCatching { channel.close() }
-                resetAndCloseOnSelector(session, 0)
+                resetAndCloseOnSelector(session, 0, rateLimit = true)
                 return
             }
             sock.tcpNoDelay = true
@@ -341,15 +449,19 @@ class LocalTcpForwarder(
             }
         } catch (e: Exception) {
             Log.d(TAG, "TCP connect init :${key.dstPort} failed: ${e.message}")
-            resetAndCloseOnSelector(session, 0)
+            resetAndCloseOnSelector(session, 0, rateLimit = true)
         }
     }
 
     private fun handleConnectable(session: TcpSession, selKey: SelectionKey) {
-        val ch = session.channel ?: return
+        val ch = session.channel ?: run {
+            resetAndCloseOnSelector(session, 0, rateLimit = true)
+            return
+        }
         if (!ch.finishConnect()) return
         completeHandshake(session)
-        val ops = if (session.pendingWrites.isNotEmpty()) {
+        val hasPendingWrite = session.pendingWrites.any { it.hasRemaining() }
+        val ops = if (hasPendingWrite) {
             SelectionKey.OP_READ or SelectionKey.OP_WRITE
         } else {
             SelectionKey.OP_READ
@@ -359,8 +471,8 @@ class LocalTcpForwarder(
 
     private fun completeHandshake(session: TcpSession) {
         session.state = TcpState.ESTABLISHED
-        session.lastActiveMs = System.currentTimeMillis()
-        val synAck = Ipv4PacketUtils.buildIpv4TcpPacket(
+        session.lastActiveMs = SystemClock.elapsedRealtime()
+        val len = Ipv4PacketUtils.buildIpv4TcpPacketInto(
             srcIp = session.remoteIp,
             dstIp = session.clientIp,
             srcPort = session.key.dstPort,
@@ -369,43 +481,65 @@ class LocalTcpForwarder(
             ack = session.clientSeq,
             flags = Ipv4PacketUtils.TCP_SYN or Ipv4PacketUtils.TCP_ACK,
             mssOption = TCP_MSS,
+            out = txPacketBuf,
         )
         session.serverSeq = (session.serverSeq + 1L) and 0xFFFFFFFFL
-        writeToTun(synAck)
+        writeToTun(txPacketBuf, len)
     }
 
     private fun handleWritable(session: TcpSession, selKey: SelectionKey) {
-        val ch = session.channel ?: return
+        val ch = session.channel ?: run {
+            detachChannelOnSelector(session)
+            return
+        }
         while (session.pendingWrites.isNotEmpty()) {
             val head = session.pendingWrites.peekFirst() ?: break
-            ch.write(head)
-            session.lastActiveMs = System.currentTimeMillis()
+            if (!head.hasRemaining()) {
+                session.pendingWrites.pollFirst()
+                continue
+            }
+            val written = ch.write(head)
+            if (written > 0) {
+                session.lastActiveMs = SystemClock.elapsedRealtime()
+            }
             if (head.hasRemaining()) {
+                // Socket send buffer full; keep OP_WRITE armed until kernel drains it
                 return
             }
             session.pendingWrites.pollFirst()
         }
+        // All buffered data written — immediately clear OP_WRITE so selector never spins on writable!
         if (selKey.isValid) {
-            selKey.interestOps(SelectionKey.OP_READ)
+            val currentOps = selKey.interestOps()
+            if ((currentOps and SelectionKey.OP_WRITE) != 0) {
+                selKey.interestOps(currentOps and SelectionKey.OP_WRITE.inv())
+            }
         }
     }
 
     private fun handleReadable(session: TcpSession, selKey: SelectionKey, readBuf: ByteBuffer) {
-        val ch = session.channel ?: return
+        val ch = session.channel ?: run {
+            detachChannelOnSelector(session)
+            return
+        }
         // Read up to 8 chunks per selector turn to balance throughput and fairness across sessions
         repeat(8) {
             readBuf.clear()
             val n = ch.read(readBuf)
             if (n < 0) {
+                // Remote EOF: send FIN+ACK, then IMMEDIATELY cancel key & close channel!
+                // Never leave an EOF SocketChannel registered with interestOps(0), because Linux
+                // epoll always fires EPOLLHUP/EPOLLERR unconditionally and causes a 100%-CPU spin.
                 session.state = TcpState.FIN_WAIT
+                session.lastActiveMs = SystemClock.elapsedRealtime()
                 sendFinAck(session)
-                selKey.interestOps(0)
+                detachChannelOnSelector(session)
                 return
             }
             if (n == 0) return
 
-            session.lastActiveMs = System.currentTimeMillis()
-            val dataPacket = Ipv4PacketUtils.buildIpv4TcpPacket(
+            session.lastActiveMs = SystemClock.elapsedRealtime()
+            val len = Ipv4PacketUtils.buildIpv4TcpPacketInto(
                 srcIp = session.remoteIp,
                 dstIp = session.clientIp,
                 srcPort = session.key.dstPort,
@@ -415,16 +549,41 @@ class LocalTcpForwarder(
                 flags = Ipv4PacketUtils.TCP_PSH or Ipv4PacketUtils.TCP_ACK,
                 payload = readBuf.array(),
                 payloadLength = n,
+                out = txPacketBuf,
             )
             session.serverSeq = (session.serverSeq + n.toLong()) and 0xFFFFFFFFL
-            writeToTun(dataPacket)
+            writeToTun(txPacketBuf, len)
         }
     }
 
     private fun queueWriteToRemote(session: TcpSession, data: ByteArray) {
         if (data.isEmpty()) return
-        session.pendingWrites.addLast(ByteBuffer.wrap(data))
+        if (session.state == TcpState.CLOSED || session.state == TcpState.FIN_WAIT) return
+
+        val buf = ByteBuffer.wrap(data)
+        val ch = session.channel
         val selKey = session.selectionKey
+
+        // Fast path: write immediately on ESTABLISHED sockets when queue is empty so OP_WRITE
+        // only gets armed when the kernel send buffer actually pushes back (buf.hasRemaining()).
+        if (session.state == TcpState.ESTABLISHED &&
+            session.pendingWrites.isEmpty() &&
+            ch != null && ch.isOpen
+        ) {
+            try {
+                ch.write(buf)
+                if (!buf.hasRemaining()) {
+                    return
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "TCP direct write :${session.key.dstPort} failed: ${e.message}")
+                resetAndCloseOnSelector(session, 0, rateLimit = true)
+                return
+            }
+        }
+
+        if (!buf.hasRemaining()) return
+        session.pendingWrites.addLast(buf)
         if (selKey != null && selKey.isValid && session.state == TcpState.ESTABLISHED) {
             val ops = selKey.interestOps()
             if ((ops and SelectionKey.OP_WRITE) == 0) {
@@ -478,7 +637,7 @@ class LocalTcpForwarder(
     }
 
     private fun sendAck(session: TcpSession) {
-        val ackPacket = Ipv4PacketUtils.buildIpv4TcpPacket(
+        val len = Ipv4PacketUtils.buildIpv4TcpPacketInto(
             srcIp = session.remoteIp,
             dstIp = session.clientIp,
             srcPort = session.key.dstPort,
@@ -486,12 +645,13 @@ class LocalTcpForwarder(
             seq = session.serverSeq,
             ack = session.clientSeq,
             flags = Ipv4PacketUtils.TCP_ACK,
+            out = txPacketBuf,
         )
-        writeToTun(ackPacket)
+        writeToTun(txPacketBuf, len)
     }
 
     private fun sendFinAck(session: TcpSession) {
-        val finPacket = Ipv4PacketUtils.buildIpv4TcpPacket(
+        val len = Ipv4PacketUtils.buildIpv4TcpPacketInto(
             srcIp = session.remoteIp,
             dstIp = session.clientIp,
             srcPort = session.key.dstPort,
@@ -499,23 +659,31 @@ class LocalTcpForwarder(
             seq = session.serverSeq,
             ack = session.clientSeq,
             flags = Ipv4PacketUtils.TCP_FIN or Ipv4PacketUtils.TCP_ACK,
+            out = txPacketBuf,
         )
         session.serverSeq = (session.serverSeq + 1L) and 0xFFFFFFFFL
-        writeToTun(finPacket)
+        writeToTun(txPacketBuf, len)
     }
 
-    private fun resetAndCloseOnSelector(session: TcpSession, incomingPayloadLen: Int) {
-        val ackVal = (session.clientSeq + incomingPayloadLen.toLong()) and 0xFFFFFFFFL
-        val rstPacket = Ipv4PacketUtils.buildIpv4TcpPacket(
-            srcIp = session.remoteIp,
-            dstIp = session.clientIp,
-            srcPort = session.key.dstPort,
-            dstPort = session.key.srcPort,
-            seq = session.serverSeq,
-            ack = ackVal,
-            flags = Ipv4PacketUtils.TCP_RST or Ipv4PacketUtils.TCP_ACK,
-        )
-        writeToTun(rstPacket)
+    private fun resetAndCloseOnSelector(
+        session: TcpSession,
+        incomingPayloadLen: Int,
+        rateLimit: Boolean,
+    ) {
+        if (!rateLimit || rstRateLimiter.allowIpv4Target(session.key.dstIpInt, session.key.dstPort)) {
+            val ackVal = (session.clientSeq + incomingPayloadLen.toLong()) and 0xFFFFFFFFL
+            val len = Ipv4PacketUtils.buildIpv4TcpPacketInto(
+                srcIp = session.remoteIp,
+                dstIp = session.clientIp,
+                srcPort = session.key.dstPort,
+                dstPort = session.key.srcPort,
+                seq = session.serverSeq,
+                ack = ackVal,
+                flags = Ipv4PacketUtils.TCP_RST or Ipv4PacketUtils.TCP_ACK,
+                out = txPacketBuf,
+            )
+            writeToTun(txPacketBuf, len)
+        }
         sessions.remove(session.key, session)
         closeSessionResources(session)
     }
@@ -532,7 +700,7 @@ class LocalTcpForwarder(
     ) {
         val outSeq = if (hasAck) incomingAck else 0L
         val outAck = (incomingSeq + maxOf(1, payloadLen).toLong()) and 0xFFFFFFFFL
-        val rst = Ipv4PacketUtils.buildIpv4TcpPacket(
+        val len = Ipv4PacketUtils.buildIpv4TcpPacketInto(
             srcIp = remoteIp,
             dstIp = clientIp,
             srcPort = remotePort,
@@ -540,24 +708,37 @@ class LocalTcpForwarder(
             seq = outSeq,
             ack = outAck,
             flags = Ipv4PacketUtils.TCP_RST or Ipv4PacketUtils.TCP_ACK,
+            out = txPacketBuf,
         )
-        writeToTun(rst)
+        writeToTun(txPacketBuf, len)
     }
 
     private fun reapExpiredSessions(nowMs: Long) {
-        val expired = sessions.values.filter { session ->
+        val iter = sessions.entries.iterator()
+        while (iter.hasNext()) {
+            val session = iter.next().value
             val timeout = when (session.state) {
                 TcpState.CONNECTING -> CONNECT_TIMEOUT_MS
                 TcpState.FIN_WAIT -> FIN_WAIT_TIMEOUT_MS
                 else -> SESSION_IDLE_TIMEOUT_MS
             }
-            (nowMs - session.lastActiveMs) > timeout
-        }
-        for (session in expired) {
-            if (session.state == TcpState.CONNECTING) {
-                resetAndCloseOnSelector(session, 0)
-            } else {
-                sessions.remove(session.key, session)
+            if ((nowMs - session.lastActiveMs) >= timeout) {
+                iter.remove()
+                if (session.state == TcpState.CONNECTING &&
+                    rstRateLimiter.allowIpv4Target(session.key.dstIpInt, session.key.dstPort)
+                ) {
+                    val len = Ipv4PacketUtils.buildIpv4TcpPacketInto(
+                        srcIp = session.remoteIp,
+                        dstIp = session.clientIp,
+                        srcPort = session.key.dstPort,
+                        dstPort = session.key.srcPort,
+                        seq = session.serverSeq,
+                        ack = session.clientSeq,
+                        flags = Ipv4PacketUtils.TCP_RST or Ipv4PacketUtils.TCP_ACK,
+                        out = txPacketBuf,
+                    )
+                    writeToTun(txPacketBuf, len)
+                }
                 closeSessionResources(session)
             }
         }
@@ -569,8 +750,7 @@ class LocalTcpForwarder(
         closeSessionResources(oldest)
     }
 
-    private fun closeSessionResources(session: TcpSession) {
-        session.state = TcpState.CLOSED
+    private fun detachChannelOnSelector(session: TcpSession) {
         session.pendingWrites.clear()
         runCatching { session.selectionKey?.cancel() }
         session.selectionKey = null
@@ -578,15 +758,21 @@ class LocalTcpForwarder(
         session.channel = null
     }
 
+    private fun closeSessionResources(session: TcpSession) {
+        session.state = TcpState.CLOSED
+        detachChannelOnSelector(session)
+    }
+
     companion object {
         private const val TAG = "LocalTcpForwarder"
         private const val TCP_MSS = 1_360
         private const val MAX_TLS_HELLO_BUFFER = 4_096
         private const val MAX_SESSIONS = 512
-        private const val SELECT_TIMEOUT_MS = 1_000L
-        private const val REAP_INTERVAL_MS = 5_000L
         private const val CONNECT_TIMEOUT_MS = 6_000L
         private const val FIN_WAIT_TIMEOUT_MS = 5_000L
         private const val SESSION_IDLE_TIMEOUT_MS = 60_000L
+        private const val SPIN_THRESHOLD_NS = 5_000_000L
+        private const val SPIN_MIN_TIMEOUT_MS = 5L
+        private const val MAX_ZERO_SELECT_SPINS = 10
     }
 }

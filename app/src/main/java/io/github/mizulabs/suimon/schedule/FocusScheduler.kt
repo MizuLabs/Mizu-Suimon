@@ -100,28 +100,13 @@ object FocusScheduler {
     private fun schedulePeriodicWatchdogAlarm(alarmManager: AlarmManager, context: Context) {
         val pendingIntent = buildPeriodicWatchdogPendingIntent(context)
         val triggerAtElapsed = SystemClock.elapsedRealtime() + PERIODIC_WATCHDOG_INTERVAL_MS
-        val canExact = canScheduleExactAlarms(context)
-        try {
-            if (canExact) {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    triggerAtElapsed,
-                    pendingIntent,
-                )
-            } else {
-                alarmManager.setAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    triggerAtElapsed,
-                    pendingIntent,
-                )
-            }
-        } catch (_: SecurityException) {
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                triggerAtElapsed,
-                pendingIntent,
-            )
-        }
+        // Use inexact setAndAllowWhileIdle for the 15-minute watchdog so Android can batch
+        // Doze wakeups cleanly without draining battery (exact alarms are reserved for daily boundaries).
+        alarmManager.setAndAllowWhileIdle(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+            triggerAtElapsed,
+            pendingIntent,
+        )
     }
 
     private fun scheduleExactRtcAlarm(

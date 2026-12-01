@@ -1,9 +1,11 @@
 package io.github.mizulabs.suimon.data
 
+import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicLong
 
 enum class GateStatus {
     STANDBY,
@@ -106,29 +108,53 @@ object SuimonStateHolder {
         }
     }
 
+    private val quicBlockedCount = AtomicLong(0L)
+    private val dohDotBlockedCount = AtomicLong(0L)
+    private val sniBlockedCount = AtomicLong(0L)
+    private val dnsBlockedCount = AtomicLong(0L)
+    private val lastMetricsPublishMs = AtomicLong(0L)
+
     fun incrementQuicBlocked() {
-        _runtimeState.update { current ->
-            current.copy(metrics = current.metrics.copy(blockedQuicCount = current.metrics.blockedQuicCount + 1))
-        }
+        quicBlockedCount.incrementAndGet()
+        publishMetricsThrottled()
     }
 
     fun incrementDohDotBlocked() {
-        _runtimeState.update { current ->
-            current.copy(metrics = current.metrics.copy(blockedDohDotCount = current.metrics.blockedDohDotCount + 1))
-        }
+        dohDotBlockedCount.incrementAndGet()
+        publishMetricsThrottled()
     }
 
     fun incrementSniBlocked() {
-        _runtimeState.update { current ->
-            current.copy(metrics = current.metrics.copy(blockedSniCount = current.metrics.blockedSniCount + 1))
-        }
+        sniBlockedCount.incrementAndGet()
+        publishMetricsThrottled()
     }
 
     fun incrementDnsBlocked() {
+        dnsBlockedCount.incrementAndGet()
+        publishMetricsThrottled()
+    }
+
+    fun flushMetricsNow() {
+        val snapshot = FirewallMetrics(
+            blockedQuicCount = quicBlockedCount.get(),
+            blockedDohDotCount = dohDotBlockedCount.get(),
+            blockedSniCount = sniBlockedCount.get(),
+            blockedDnsCount = dnsBlockedCount.get(),
+        )
         _runtimeState.update { current ->
-            current.copy(metrics = current.metrics.copy(blockedDnsCount = current.metrics.blockedDnsCount + 1))
+            if (current.metrics == snapshot) current else current.copy(metrics = snapshot)
         }
     }
+
+    private fun publishMetricsThrottled() {
+        val now = runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.currentTimeMillis() }
+        val prev = lastMetricsPublishMs.get()
+        if (now - prev < METRICS_PUBLISH_INTERVAL_MS) return
+        if (!lastMetricsPublishMs.compareAndSet(prev, now)) return
+        flushMetricsNow()
+    }
+
+    private const val METRICS_PUBLISH_INTERVAL_MS = 1_000L
 
     fun setReconnecting(attempt: Int, note: String? = null) {
         _runtimeState.update { current ->
@@ -153,6 +179,11 @@ object SuimonStateHolder {
     }
 
     fun setStandby(note: String? = null) {
+        quicBlockedCount.set(0L)
+        dohDotBlockedCount.set(0L)
+        sniBlockedCount.set(0L)
+        dnsBlockedCount.set(0L)
+        lastMetricsPublishMs.set(0L)
         _runtimeState.value = VpnRuntimeSnapshot(
             status = GateStatus.STANDBY,
             activeBlockedCount = 0,

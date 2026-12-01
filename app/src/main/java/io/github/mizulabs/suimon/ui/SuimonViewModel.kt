@@ -167,7 +167,7 @@ class SuimonViewModel(application: Application) : AndroidViewModel(application) 
         )
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000L),
+        started = SharingStarted.WhileSubscribed(0L),
         initialValue = SuimonUiState(permissions = readPermissions()),
     )
 
@@ -193,6 +193,7 @@ class SuimonViewModel(application: Application) : AndroidViewModel(application) 
         val current = readPermissions()
         permissionsFlow.value = current
         SuimonVpnService.refreshSystemVpnFlagsNow()
+        SuimonStateHolder.flushMetricsNow()
         viewModelScope.launch {
             val prefs = preferencesRepository.getSnapshot()
             val now = System.currentTimeMillis()

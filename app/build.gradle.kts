@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.mizulabs.suimon"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1 Alpha"
+        versionCode = 2
+        versionName = "0.1.1 Alpha"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

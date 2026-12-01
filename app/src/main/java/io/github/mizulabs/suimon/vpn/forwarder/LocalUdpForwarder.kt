@@ -1,5 +1,6 @@
 package io.github.mizulabs.suimon.vpn.forwarder
 
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import java.net.DatagramSocket
@@ -13,13 +14,16 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Single-thread NIO [Selector] IPv4 UDP forwarder using non-blocking [DatagramChannel]s.
- * Handles up to 256 simultaneous UDP flows on 1 dedicated thread with zero Dispatchers.IO overhead.
+ * Battery-optimized single-thread NIO [Selector] IPv4 UDP forwarder using non-blocking [DatagramChannel]s.
+ *
+ * - Blocks infinitely in `Selector.select()` when no UDP flows are active (0% idle CPU).
+ * - Computes exact deadline to oldest session expiry when flows are open (no 1-second polling).
+ * - Reuses a single RX [ByteBuffer] and TX packet [ByteArray] for zero-allocation replies.
  */
 class LocalUdpForwarder(
     @Suppress("UNUSED_PARAMETER") scope: CoroutineScope,
     private val protectSocket: (DatagramSocket) -> Boolean,
-    private val writeToTun: (ByteArray) -> Unit,
+    private val writeToTun: (ByteArray, Int) -> Unit,
 ) {
     private data class SessionKey(
         val srcPort: Int,
@@ -33,14 +37,20 @@ class LocalUdpForwarder(
         val remoteIp: ByteArray,
         val remoteAddr: InetSocketAddress,
         val channel: DatagramChannel,
-        val selectionKey: SelectionKey,
-        var lastActiveMs: Long = System.currentTimeMillis(),
+        var selectionKey: SelectionKey,
+        var lastActiveMs: Long = SystemClock.elapsedRealtime(),
     )
 
     private val sessions = ConcurrentHashMap<SessionKey, UdpSession>()
     private val pendingTasks = ConcurrentLinkedQueue<() -> Unit>()
     private val running = AtomicBoolean(true)
-    private val selector: Selector = Selector.open()
+
+    @Volatile
+    private var selector: Selector = Selector.open()
+
+    // Reusable single-thread selector TX buffer (IPv4 20B + UDP 8B + 4096B payload)
+    private val txPacketBuf = ByteArray(Ipv4PacketUtils.IPV4_HEADER_LEN + Ipv4PacketUtils.UDP_HEADER_LEN + RX_BUFFER_SIZE)
+
     private val selectorThread: Thread = Thread(::runSelectorLoop, "SuimonUdpSelector").apply {
         isDaemon = true
         priority = Thread.NORM_PRIORITY
@@ -81,29 +91,59 @@ class LocalUdpForwarder(
     }
 
     private fun runSelectorLoop() {
-        val readBuf = ByteBuffer.allocate(4_096)
-        var lastReapMs = System.currentTimeMillis()
+        val readBuf = ByteBuffer.allocate(RX_BUFFER_SIZE)
+        var consecutiveZeroSelects = 0
 
         try {
             while (running.get() && selector.isOpen) {
                 drainPendingTasks()
+                if (!running.get()) break
+
+                val currentSelector = selector
+                var wasBlockingSelect = false
+                var selectTimeoutMs = 0L
+                val selectStartNs = System.nanoTime()
 
                 val ready = try {
-                    selector.select(1_000L)
+                    if (sessions.isEmpty()) {
+                        // 100% blocking kernel wait — zero CPU wakeups when idle!
+                        wasBlockingSelect = true
+                        currentSelector.select()
+                    } else {
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val timeoutMs = computeNextExpiryTimeoutMs(nowMs)
+                        if (timeoutMs <= 0L) {
+                            reapExpiredSessions(nowMs)
+                            consecutiveZeroSelects = 0
+                            continue
+                        }
+                        selectTimeoutMs = timeoutMs
+                        currentSelector.select(timeoutMs)
+                    }
                 } catch (_: Exception) {
                     if (!running.get()) break
+                    consecutiveZeroSelects = 0
                     continue
                 }
 
+                val selectElapsedNs = System.nanoTime() - selectStartNs
+                val hadPendingWakeup = pendingTasks.isNotEmpty()
+
                 drainPendingTasks()
+                if (!running.get()) break
 
                 if (ready > 0) {
-                    val iter = selector.selectedKeys().iterator()
+                    consecutiveZeroSelects = 0
+                    val iter = currentSelector.selectedKeys().iterator()
                     while (iter.hasNext()) {
                         val selKey = iter.next()
                         iter.remove()
                         if (!selKey.isValid || !selKey.isReadable) continue
-                        val session = selKey.attachment() as? UdpSession ?: continue
+                        val session = selKey.attachment() as? UdpSession
+                        if (session == null) {
+                            runCatching { selKey.cancel() }
+                            continue
+                        }
 
                         try {
                             readBuf.clear()
@@ -111,16 +151,17 @@ class LocalUdpForwarder(
                             if (sender != null) {
                                 val bytesRead = readBuf.position()
                                 if (bytesRead > 0) {
-                                    session.lastActiveMs = System.currentTimeMillis()
-                                    val reply = Ipv4PacketUtils.buildIpv4UdpPacket(
+                                    session.lastActiveMs = SystemClock.elapsedRealtime()
+                                    val len = Ipv4PacketUtils.buildIpv4UdpPacketInto(
                                         srcIp = session.remoteIp,
                                         dstIp = session.clientIp,
                                         srcPort = session.key.dstPort,
                                         dstPort = session.key.srcPort,
                                         payload = readBuf.array(),
                                         payloadLength = bytesRead,
+                                        out = txPacketBuf,
                                     )
-                                    writeToTun(reply)
+                                    writeToTun(txPacketBuf, len)
                                 }
                             }
                         } catch (_: Exception) {
@@ -128,17 +169,28 @@ class LocalUdpForwarder(
                             closeSession(session)
                         }
                     }
+                } else if (!hadPendingWakeup &&
+                    selectElapsedNs < SPIN_THRESHOLD_NS &&
+                    (wasBlockingSelect || selectTimeoutMs >= SPIN_MIN_TIMEOUT_MS)
+                ) {
+                    // Netty-style Zero-Selected-Keys Spin Detector for UDP NIO selector
+                    consecutiveZeroSelects++
+                    if (consecutiveZeroSelects >= MAX_ZERO_SELECT_SPINS) {
+                        Log.w(
+                            TAG,
+                            "Detected NIO UDP Selector spin ($consecutiveZeroSelects zero-selects < 5ms); rebuilding selector",
+                        )
+                        consecutiveZeroSelects = 0
+                        if (!rebuildSelectorOnLoop()) {
+                            runCatching { Thread.sleep(1L) }
+                        }
+                    }
+                } else {
+                    consecutiveZeroSelects = 0
                 }
 
-                val now = System.currentTimeMillis()
-                if (now - lastReapMs >= 10_000L) {
-                    lastReapMs = now
-                    val cutoff = now - SESSION_IDLE_TIMEOUT_MS
-                    val expired = sessions.values.filter { it.lastActiveMs < cutoff }
-                    for (s in expired) {
-                        sessions.remove(s.key, s)
-                        closeSession(s)
-                    }
+                if (sessions.isNotEmpty()) {
+                    reapExpiredSessions(SystemClock.elapsedRealtime())
                 }
             }
         } catch (e: Exception) {
@@ -150,6 +202,56 @@ class LocalUdpForwarder(
             sessions.clear()
             all.forEach { closeSession(it) }
             runCatching { selector.close() }
+        }
+    }
+
+    private fun rebuildSelectorOnLoop(): Boolean {
+        val oldSelector = selector
+        val newSelector = runCatching { Selector.open() }.getOrNull() ?: return false
+        var migrated = 0
+        for (session in sessions.values.toList()) {
+            val ch = session.channel
+            runCatching { session.selectionKey.cancel() }
+            if (!ch.isOpen) {
+                sessions.remove(session.key, session)
+                closeSession(session)
+                continue
+            }
+            val newKey = runCatching { ch.register(newSelector, SelectionKey.OP_READ, session) }.getOrNull()
+            if (newKey != null) {
+                session.selectionKey = newKey
+                migrated++
+            } else {
+                sessions.remove(session.key, session)
+                closeSession(session)
+            }
+        }
+        selector = newSelector
+        runCatching { oldSelector.close() }
+        Log.i(TAG, "Rebuilt UDP NIO Selector cleanly (migrated $migrated channels)")
+        return true
+    }
+
+    private fun computeNextExpiryTimeoutMs(nowMs: Long): Long {
+        var soonestRemaining = Long.MAX_VALUE
+        for (session in sessions.values) {
+            val remaining = (session.lastActiveMs + SESSION_IDLE_TIMEOUT_MS) - nowMs
+            if (remaining < soonestRemaining) {
+                soonestRemaining = remaining
+            }
+        }
+        return if (soonestRemaining == Long.MAX_VALUE) 0L else soonestRemaining.coerceAtLeast(0L)
+    }
+
+    private fun reapExpiredSessions(nowMs: Long) {
+        val cutoff = nowMs - SESSION_IDLE_TIMEOUT_MS
+        val iter = sessions.entries.iterator()
+        while (iter.hasNext()) {
+            val session = iter.next().value
+            if (session.lastActiveMs <= cutoff) {
+                iter.remove()
+                closeSession(session)
+            }
         }
     }
 
@@ -200,7 +302,7 @@ class LocalUdpForwarder(
             }
         }
 
-        session.lastActiveMs = System.currentTimeMillis()
+        session.lastActiveMs = SystemClock.elapsedRealtime()
         runCatching {
             session.channel.send(ByteBuffer.wrap(payload), session.remoteAddr)
         }.onFailure {
@@ -216,7 +318,11 @@ class LocalUdpForwarder(
 
     companion object {
         private const val TAG = "LocalUdpForwarder"
+        private const val RX_BUFFER_SIZE = 4_096
         private const val MAX_SESSIONS = 256
         private const val SESSION_IDLE_TIMEOUT_MS = 30_000L
+        private const val SPIN_THRESHOLD_NS = 5_000_000L
+        private const val SPIN_MIN_TIMEOUT_MS = 5L
+        private const val MAX_ZERO_SELECT_SPINS = 10
     }
 }

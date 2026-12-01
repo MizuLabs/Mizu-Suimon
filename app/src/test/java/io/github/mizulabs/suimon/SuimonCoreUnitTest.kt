@@ -5,9 +5,11 @@ import io.github.mizulabs.suimon.data.DnsPreset
 import io.github.mizulabs.suimon.data.SuimonPreferences
 import io.github.mizulabs.suimon.schedule.FocusSchedulePolicy
 import io.github.mizulabs.suimon.vpn.DnsPacketCodec
+import io.github.mizulabs.suimon.vpn.LocalDnsForwarder
 import io.github.mizulabs.suimon.vpn.LocalDnsSinkhole
 import io.github.mizulabs.suimon.vpn.PacketInspector
 import io.github.mizulabs.suimon.vpn.TcpResetBuilder
+import io.github.mizulabs.suimon.vpn.TcpRstRateLimiter
 import io.github.mizulabs.suimon.vpn.TlsSniParser
 import io.github.mizulabs.suimon.vpn.forwarder.Ipv4PacketUtils
 import org.junit.Assert.assertEquals
@@ -16,6 +18,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.util.Calendar
@@ -310,6 +314,93 @@ class SuimonCoreUnitTest {
         val udpPkt = Ipv4PacketUtils.buildIpv4UdpPacket(srcIp, dstIp, 123, 55555, payload)
         assertEquals(20 + 8 + payload.size, udpPkt.size)
         assertEquals(0, LocalDnsSinkhole.computeIpv4Checksum(udpPkt, 20))
+    }
+
+    @Test
+    fun tcpRstRateLimiter_throttlesSpamAndRefillsOverTime() {
+        var fakeClockMs = 1_000L
+        val limiter = TcpRstRateLimiter(
+            maxBurst = 3.0,
+            tokensPerSecond = 2.0,
+            clockMs = { fakeClockMs },
+        )
+        val spamPkt = buildIpv4TransportPacket(
+            srcIp = "10.215.173.1",
+            dstIp = "203.0.113.99",
+            protocol = PacketInspector.PROTOCOL_TCP,
+            srcPort = 40001,
+            dstPort = 443,
+            payload = ByteArray(0),
+        )
+
+        // First 3 burst packets allowed immediately
+        assertTrue(limiter.allowPacket(spamPkt, spamPkt.size))
+        assertTrue(limiter.allowPacket(spamPkt, spamPkt.size))
+        assertTrue(limiter.allowPacket(spamPkt, spamPkt.size))
+        // 4th & 5th immediate retries are silently dropped
+        assertFalse(limiter.allowPacket(spamPkt, spamPkt.size))
+        assertFalse(limiter.allowPacket(spamPkt, spamPkt.size))
+
+        // Different target IP/port has its own bucket
+        val otherTarget = buildIpv4TransportPacket(
+            srcIp = "10.215.173.1",
+            dstIp = "198.51.100.5",
+            protocol = PacketInspector.PROTOCOL_TCP,
+            srcPort = 40002,
+            dstPort = 443,
+            payload = ByteArray(0),
+        )
+        assertTrue(limiter.allowPacket(otherTarget, otherTarget.size))
+
+        // After 500ms at 2 tokens/sec -> 1 token refilled
+        fakeClockMs += 500L
+        assertTrue(limiter.allowPacket(spamPkt, spamPkt.size))
+        assertFalse(limiter.allowPacket(spamPkt, spamPkt.size))
+
+        // Zero-allocation buildTcpResetInto writes valid 40-byte IPv4 RST into scratch buffer
+        val scratch = ByteArray(TcpResetBuilder.IPV6_RST_PACKET_LEN)
+        val rstLen = TcpResetBuilder.buildTcpResetInto(spamPkt, spamPkt.size, scratch)
+        assertEquals(TcpResetBuilder.IPV4_RST_PACKET_LEN, rstLen)
+        assertEquals(0, LocalDnsSinkhole.computeIpv4Checksum(scratch, 20))
+        assertEquals(0, TcpResetBuilder.computeIpv4TcpChecksum(scratch, 20, 20))
+    }
+
+    @Test
+    fun localDnsForwarder_parseHttpBody_enforces64KbChunkAndBodyLimits() {
+        // 1. Valid chunked HTTP 200 DoH response (16-byte DNS payload)
+        val dnsPayload = ByteArray(16) { (it + 1).toByte() }
+        val validChunked = ByteArrayOutputStream().apply {
+            write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n".toByteArray(Charsets.US_ASCII))
+            write(dnsPayload)
+            write("\r\n0\r\n\r\n".toByteArray(Charsets.US_ASCII))
+        }.toByteArray()
+        val parsedValid = LocalDnsForwarder.parseHttpBody(BufferedInputStream(ByteArrayInputStream(validChunked)))
+        assertNotNull(parsedValid)
+        assertTrue(dnsPayload.contentEquals(parsedValid!!.first))
+        assertFalse(parsedValid.second)
+
+        // 2. Malicious huge single chunk size (0x100000 = 1 MB > 64 KB) rejected before allocation
+        val hugeSingleChunk = (
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" +
+                "100000\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        assertNull(LocalDnsForwarder.parseHttpBody(BufferedInputStream(ByteArrayInputStream(hugeSingleChunk))))
+
+        // 3. Cumulative chunks exceeding MAX_HTTP_BODY_BYTES (40,000 + 40,000 > 65,536) rejected before 2nd alloc
+        val chunk1 = ByteArray(40_000) { 0x41 }
+        val cumulativeOverflow = ByteArrayOutputStream().apply {
+            write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".toByteArray(Charsets.US_ASCII))
+            write("${chunk1.size.toString(16)}\r\n".toByteArray(Charsets.US_ASCII))
+            write(chunk1)
+            write("\r\n${chunk1.size.toString(16)}\r\n".toByteArray(Charsets.US_ASCII))
+        }.toByteArray()
+        assertNull(LocalDnsForwarder.parseHttpBody(BufferedInputStream(ByteArrayInputStream(cumulativeOverflow))))
+
+        // 4. Oversized Content-Length (> 65,536) rejected before allocation
+        val hugeContentLength = (
+            "HTTP/1.1 200 OK\r\nContent-Length: ${LocalDnsForwarder.MAX_HTTP_BODY_BYTES + 1}\r\n\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        assertNull(LocalDnsForwarder.parseHttpBody(BufferedInputStream(ByteArrayInputStream(hugeContentLength))))
     }
 
     private fun buildSampleIpv4UdpDnsQuery(domain: String): ByteArray {

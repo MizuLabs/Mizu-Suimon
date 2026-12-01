@@ -115,8 +115,17 @@ object PacketInspector {
         override fun hashCode(): Int = bytes.contentHashCode()
     }
 
-    private val blockedDohKeys: Set<IpKey> by lazy {
-        (BLOCKED_DOH_IPV4_LIST + BLOCKED_DOH_IPV6_LIST)
+    private val blockedDohIpv4Ints: IntArray by lazy {
+        BLOCKED_DOH_IPV4_LIST.mapNotNull { ip ->
+            runCatching {
+                val b = InetAddress.getByName(ip).address
+                if (b.size == 4) readInt32(b, 0) else null
+            }.getOrNull()
+        }.toIntArray()
+    }
+
+    private val blockedDohIpv6Keys: Set<IpKey> by lazy {
+        BLOCKED_DOH_IPV6_LIST
             .mapNotNull { ip -> runCatching { IpKey(InetAddress.getByName(ip).address) }.getOrNull() }
             .toSet()
     }
@@ -141,21 +150,18 @@ object PacketInspector {
         val version = (packet[0].toInt() ushr 4) and 0x0F
         val ipHeaderLen: Int
         val protocol: Int
-        val dstIpBytes: ByteArray
 
         when (version) {
             4 -> {
                 ipHeaderLen = (packet[0].toInt() and 0x0F) * 4
                 if (ipHeaderLen < 20 || length < ipHeaderLen + 8) return Verdict.DropOther
                 protocol = packet[9].toInt() and 0xFF
-                dstIpBytes = packet.copyOfRange(16, 20)
             }
 
             6 -> {
                 ipHeaderLen = 40
                 if (length < ipHeaderLen + 8) return Verdict.DropOther
                 protocol = packet[6].toInt() and 0xFF
-                dstIpBytes = packet.copyOfRange(24, 40)
             }
 
             else -> return Verdict.DropOther
@@ -177,9 +183,16 @@ object PacketInspector {
             return Verdict.BlockDohOrDot(isTcp = protocol == PROTOCOL_TCP)
         }
 
-        // 3. Block known public DoH resolver IPs on port 443
-        if (dstPort == PORT_HTTPS_QUIC_DOH && isKnownDohResolverIp(dstIpBytes)) {
-            return Verdict.BlockDohOrDot(isTcp = protocol == PROTOCOL_TCP)
+        // 3. Block known public DoH resolver IPs on port 443 (zero-allocation for IPv4!)
+        if (dstPort == PORT_HTTPS_QUIC_DOH) {
+            val isDohIp = if (version == 4) {
+                isKnownDohIpv4Int(readInt32(packet, 16))
+            } else {
+                isKnownDohResolverIp(packet.copyOfRange(24, 40))
+            }
+            if (isDohIp) {
+                return Verdict.BlockDohOrDot(isTcp = protocol == PROTOCOL_TCP)
+            }
         }
 
         // 4. Standard DNS (UDP / TCP port 53)
@@ -216,7 +229,25 @@ object PacketInspector {
     }
 
     internal fun isKnownDohResolverIp(ipBytes: ByteArray): Boolean {
-        return IpKey(ipBytes) in blockedDohKeys
+        if (ipBytes.size == 4) {
+            return isKnownDohIpv4Int(readInt32(ipBytes, 0))
+        }
+        return IpKey(ipBytes) in blockedDohIpv6Keys
+    }
+
+    private fun isKnownDohIpv4Int(ipInt: Int): Boolean {
+        val list = blockedDohIpv4Ints
+        for (i in list.indices) {
+            if (list[i] == ipInt) return true
+        }
+        return false
+    }
+
+    private fun readInt32(buf: ByteArray, offset: Int): Int {
+        return ((buf[offset].toInt() and 0xFF) shl 24) or
+            ((buf[offset + 1].toInt() and 0xFF) shl 16) or
+            ((buf[offset + 2].toInt() and 0xFF) shl 8) or
+            (buf[offset + 3].toInt() and 0xFF)
     }
 
     private fun readUInt16(buf: ByteArray, offset: Int): Int {

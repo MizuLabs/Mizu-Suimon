@@ -30,7 +30,9 @@ class SuimonWatchdogWorker(
         if (shouldBeActive && !SuimonVpnService.isTunnelActive && !SuimonStateHolder.authorizedStopInProgress) {
             Log.i(TAG, "Watchdog detected VPN inactive during focus window; restarting service.")
             VpnController.startVpn(applicationContext, isReconnect = true, attempt = 1)
-        } else if (!shouldBeActive && SuimonVpnService.isTunnelActive) {
+        } else if (!shouldBeActive && SuimonVpnService.isTunnelActive &&
+            !SuimonStateHolder.runtimeState.value.isStandbyPassThrough
+        ) {
             Log.i(TAG, "Watchdog detected VPN still active outside focus window; stopping gracefully.")
             VpnController.stopVpnAuthorized(applicationContext)
         }
